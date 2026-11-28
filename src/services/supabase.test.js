@@ -6,7 +6,11 @@ import {
   withdrawEstimate,
   requestTripSeat,
   getBookingRequests,
+  getMyBookings,
+  getPassengerNotices,
   respondToBooking,
+  cancelPassengerBooking,
+  cancelBookingByDriver,
   getOriginFavorites,
   getPublishedTrips,
   isAllowedAccentureEmail,
@@ -161,6 +165,77 @@ describe('viajes locales sin autenticacion', () => {
       status: 'rejected',
     })
     expect(rejected.status).toBe('rejected')
+  })
+
+  it('cancela una reserva local como ordinaria o tardía', async () => {
+    vi.stubEnv('DEV', true)
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-28T06:00:00'))
+    const trip = await publishTrip({
+      origin: 'Alicante',
+      travelDate: '2026-11-28',
+      departureTime: '08:00',
+      returnTime: '17:00',
+      mode: 'both',
+      seats: 2,
+      parking: 'free',
+    })
+    const [booking] = await requestTripSeat({
+      tripId: trip.id,
+      leg: 'outbound',
+      snapshot: {
+        fareCents: 100,
+        parkingCents: 0,
+        totalCents: 100,
+      },
+    })
+
+    await expect(cancelPassengerBooking({
+      bookingId: booking.id,
+      now: new Date('2026-11-28T06:00:00'),
+    })).resolves.toEqual(expect.objectContaining({
+      status: 'cancelled_by_passenger',
+    }))
+
+    const cancellations = JSON.parse(localTrips.get('blaccent-demo-booking-cancellations'))
+    expect(cancellations[0]).toEqual(expect.objectContaining({
+      leg: 'outbound',
+      cancelledBy: 'passenger',
+      classification: 'ordinary',
+    }))
+  })
+
+  it('notifica al pasajero cuando el conductor cancela el tramo', async () => {
+    vi.stubEnv('DEV', true)
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-28T06:00:00'))
+    const trip = await publishTrip({
+      origin: 'Alicante',
+      travelDate: '2026-11-28',
+      departureTime: '08:00',
+      mode: 'outbound',
+      seats: 2,
+      parking: 'free',
+    })
+    const [booking] = await requestTripSeat({
+      tripId: trip.id,
+      leg: 'outbound',
+      snapshot: { fareCents: 100, parkingCents: 0, totalCents: 100 },
+    })
+
+    await expect(cancelBookingByDriver({
+      bookingId: booking.id,
+      now: new Date('2026-11-28T06:00:00'),
+    })).resolves.toEqual(expect.objectContaining({
+      status: 'cancelled_by_driver',
+    }))
+
+    await expect(getPassengerNotices()).resolves.toEqual([
+      expect.objectContaining({
+        kind: 'cancelled_by_driver',
+        message: expect.stringContaining('no afecta a tu fiabilidad'),
+      }),
+    ])
   })
 
   it('permite gestionar favoritos de origen en el modo demo local', async () => {

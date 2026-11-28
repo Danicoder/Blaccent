@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js'
+import { classifyPassengerCancellation } from './cancellations.js'
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
@@ -407,6 +408,332 @@ export async function respondToBooking({ bookingId, status }) {
     .single()
   if (error) throw error
   return data
+}
+
+const demoBookingCancellationsKey = 'blaccent-demo-booking-cancellations'
+
+function getDemoBookingCancellations() {
+  const cancellations = JSON.parse(localStorage.getItem(demoBookingCancellationsKey) || '[]')
+  if (!Array.isArray(cancellations)) {
+    throw new Error('Las cancelaciones locales tienen un formato invalido')
+  }
+  return cancellations
+}
+
+function saveDemoBookingCancellations(cancellations) {
+  localStorage.setItem(demoBookingCancellationsKey, JSON.stringify(cancellations))
+  return cancellations
+}
+
+const demoBookingNotificationsKey = 'blaccent-demo-booking-notifications'
+
+function getDemoBookingNotifications() {
+  const notifications = JSON.parse(localStorage.getItem(demoBookingNotificationsKey) || '[]')
+  if (!Array.isArray(notifications)) {
+    throw new Error('Los avisos locales tienen un formato invalido')
+  }
+  return notifications
+}
+
+function saveDemoBookingNotifications(notifications) {
+  localStorage.setItem(demoBookingNotificationsKey, JSON.stringify(notifications))
+  return notifications
+}
+
+export async function getMyBookings() {
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (!import.meta.env.DEV) throw new Error('Debes iniciar sesion')
+    const bookings = getDemoBookings()
+    const trips = getLocalDemoTrips()
+    const tripsById = new Map(trips.map((trip) => [trip.id, trip]))
+    return bookings
+      .filter((booking) => booking.passengerId === 'demo-passenger')
+      .map((booking) => ({ ...booking, trip: tripsById.get(booking.tripId) ?? null }))
+  }
+
+  const { data, error } = await supabase
+    .from('bookings')
+    .select('id, trip_id, passenger_id, leg, status, estimate_snapshot, created_at, decided_at')
+    .eq('passenger_id', sessionData.session.user.id)
+    .order('created_at', { ascending: true })
+  if (error) throw error
+  if (!data.length) return []
+
+  const tripIds = [...new Set(data.map((booking) => booking.trip_id))]
+  const { data: trips, error: tripsError } = await supabase
+    .from('trips')
+    .select('id, origin, destination, travel_date, departure_time, return_time, mode, outbound_seats, return_seats')
+    .in('id', tripIds)
+  if (tripsError) throw tripsError
+  const tripsById = new Map(trips.map((trip) => [trip.id, trip]))
+  return data.map((booking) => ({
+    ...booking,
+    trip: tripsById.get(booking.trip_id) ?? null,
+  }))
+}
+
+export async function getPassengerNotices() {
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (!import.meta.env.DEV) throw new Error('Debes iniciar sesion')
+    return getDemoBookingNotifications()
+      .filter((notice) => notice.passengerId === 'demo-passenger')
+      .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
+  }
+
+  const { data, error } = await supabase
+    .from('booking_notifications')
+    .select('id, booking_id, trip_id, leg, kind, message, read_at, created_at, retained_until')
+    .eq('passenger_id', sessionData.session.user.id)
+    .order('created_at', { ascending: false })
+  if (error) throw error
+  return data
+}
+
+export async function markPassengerNoticeRead(noticeId) {
+  if (!noticeId) throw new Error('Selecciona un aviso')
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (!import.meta.env.DEV) throw new Error('Debes iniciar sesion')
+    const notifications = getDemoBookingNotifications()
+    const updated = notifications.map((notice) =>
+      notice.id === noticeId
+        ? { ...notice, readAt: new Date().toISOString() }
+        : notice)
+    saveDemoBookingNotifications(updated)
+    return updated.find((notice) => notice.id === noticeId) ?? null
+  }
+
+  const { data, error } = await supabase
+    .from('booking_notifications')
+    .update({ read_at: new Date().toISOString() })
+    .eq('id', noticeId)
+    .select()
+    .single()
+  if (error) throw error
+  return data
+}
+
+export async function cancelPassengerBooking({ bookingId, now = new Date() }) {
+  if (!bookingId) throw new Error('Selecciona una reserva')
+
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (!import.meta.env.DEV) throw new Error('Debes iniciar sesion')
+    const bookings = getDemoBookings()
+    const booking = bookings.find((item) => item.id === bookingId)
+    if (!booking) throw new Error('No se encontro la reserva')
+    if (!['pending', 'confirmed'].includes(booking.status)) {
+      throw new Error('Esta reserva ya no se puede cancelar')
+    }
+
+    const trip = getLocalDemoTrips().find((item) => item.id === booking.tripId)
+    if (!trip) throw new Error('No se encontro el viaje')
+    const departureTime = booking.leg === 'return'
+      ? trip.return_time
+      : trip.departure_time
+    const departure = new Date(`${trip.travel_date}T${departureTime}:00`)
+    if (now.getTime() >= departure.getTime()) {
+      throw new Error('La reserva solo puede cancelarse hasta la salida')
+    }
+    const classification = classifyPassengerCancellation({
+      travelDate: trip.travel_date,
+      departureTime: trip.departure_time,
+      returnTime: trip.return_time,
+      leg: booking.leg,
+      now,
+    })
+
+    const updated = bookings.map((item) =>
+      item.id === bookingId
+        ? { ...item, status: 'cancelled_by_passenger', decided_at: now.toISOString() }
+        : item)
+    saveDemoBookings(updated)
+    const occurredAt = now.toISOString()
+    const retainedUntil = new Date(now)
+    retainedUntil.setMonth(retainedUntil.getMonth() + 6)
+    saveDemoBookingCancellations([
+      ...getDemoBookingCancellations(),
+      {
+        id: `demo-cancellation-${Date.now()}`,
+        bookingId,
+        tripId: booking.tripId,
+        passengerId: 'demo-passenger',
+        leg: booking.leg,
+        cancelledBy: 'passenger',
+        classification,
+        occurredAt,
+        retainedUntil: retainedUntil.toISOString(),
+      },
+    ])
+    return updated.find((item) => item.id === bookingId)
+  }
+
+  const { data: booking, error: bookingError } = await supabase
+    .from('bookings')
+    .select('id, trip_id, passenger_id, leg, status')
+    .eq('id', bookingId)
+    .eq('passenger_id', sessionData.session.user.id)
+    .single()
+  if (bookingError) throw bookingError
+  if (!['pending', 'confirmed'].includes(booking.status)) {
+    throw new Error('Esta reserva ya no se puede cancelar')
+  }
+
+  const { data: trip, error: tripError } = await supabase
+    .from('trips')
+    .select('travel_date, departure_time, return_time')
+    .eq('id', booking.trip_id)
+    .single()
+  if (tripError) throw tripError
+  const time = booking.leg === 'return' ? trip.return_time : trip.departure_time
+  const departure = new Date(`${trip.travel_date}T${time}:00`)
+  if (now.getTime() >= departure.getTime()) {
+    throw new Error('La reserva solo puede cancelarse hasta la salida')
+  }
+  const classification = classifyPassengerCancellation({
+    travelDate: trip.travel_date,
+    departureTime: trip.departure_time,
+    returnTime: trip.return_time,
+    leg: booking.leg,
+    now,
+  })
+
+  const { data: updated, error: updateError } = await supabase
+    .from('bookings')
+    .update({
+      status: 'cancelled_by_passenger',
+      decided_at: now.toISOString(),
+    })
+    .eq('id', bookingId)
+    .select()
+    .single()
+  if (updateError) throw updateError
+
+  const retainedUntil = new Date(now)
+  retainedUntil.setMonth(retainedUntil.getMonth() + 6)
+  const { error: cancellationError } = await supabase
+    .from('booking_cancellations')
+    .insert({
+      booking_id: bookingId,
+      trip_id: booking.trip_id,
+      passenger_id: booking.passenger_id,
+      leg: booking.leg,
+      cancelled_by: 'passenger',
+      classification,
+      occurred_at: now.toISOString(),
+      retained_until: retainedUntil.toISOString(),
+    })
+  if (cancellationError) throw cancellationError
+  return updated
+}
+
+export async function cancelBookingByDriver({ bookingId, now = new Date() }) {
+  if (!bookingId) throw new Error('Selecciona una reserva')
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (!import.meta.env.DEV) throw new Error('Debes iniciar sesion')
+    const bookings = getDemoBookings()
+    const updated = bookings.map((booking) =>
+      booking.id === bookingId
+        ? { ...booking, status: 'cancelled_by_driver', decided_at: now.toISOString() }
+        : booking)
+    saveDemoBookings(updated)
+    const cancelled = updated.find((booking) => booking.id === bookingId)
+    if (!cancelled) return null
+    const legLabel = cancelled.leg === 'outbound' ? 'ida' : 'vuelta'
+    const retainedUntil = new Date(now)
+    retainedUntil.setMonth(retainedUntil.getMonth() + 6)
+    saveDemoBookingNotifications([
+      ...getDemoBookingNotifications(),
+      {
+        id: `demo-notice-${Date.now()}`,
+        passengerId: 'demo-passenger',
+        bookingId,
+        tripId: cancelled.tripId,
+        leg: cancelled.leg,
+        kind: 'cancelled_by_driver',
+        message: `El conductor ha cancelado tu tramo de ${legLabel}. Esta cancelación no afecta a tu fiabilidad.`,
+        readAt: null,
+        createdAt: now.toISOString(),
+        retainedUntil: retainedUntil.toISOString(),
+      },
+    ])
+    saveDemoBookingCancellations([
+      ...getDemoBookingCancellations(),
+      {
+        id: `demo-cancellation-${Date.now()}`,
+        bookingId,
+        tripId: cancelled.tripId,
+        passengerId: 'demo-passenger',
+        leg: cancelled.leg,
+        cancelledBy: 'driver',
+        classification: null,
+        occurredAt: now.toISOString(),
+        retainedUntil: retainedUntil.toISOString(),
+      },
+    ])
+    return cancelled
+  }
+
+  const { data: booking, error: bookingError } = await supabase
+    .from('bookings')
+    .select('id, trip_id, passenger_id, leg, status')
+    .eq('id', bookingId)
+    .single()
+  if (bookingError) throw bookingError
+  if (!['pending', 'confirmed'].includes(booking.status)) {
+    throw new Error('Esta reserva ya no se puede cancelar')
+  }
+
+  const { data: updated, error: updateError } = await supabase
+    .from('bookings')
+    .update({
+      status: 'cancelled_by_driver',
+      decided_at: now.toISOString(),
+    })
+    .eq('id', bookingId)
+    .select()
+    .single()
+  if (updateError) throw updateError
+
+  const retainedUntil = new Date(now)
+  retainedUntil.setMonth(retainedUntil.getMonth() + 6)
+  const { error: cancellationError } = await supabase
+    .from('booking_cancellations')
+    .insert({
+      booking_id: bookingId,
+      trip_id: booking.trip_id,
+      passenger_id: booking.passenger_id,
+      leg: booking.leg,
+      cancelled_by: 'driver',
+      classification: null,
+      occurred_at: now.toISOString(),
+      retained_until: retainedUntil.toISOString(),
+    })
+  if (cancellationError) throw cancellationError
+
+  const legLabel = booking.leg === 'outbound' ? 'ida' : 'vuelta'
+  const { error: noticeError } = await supabase
+    .from('booking_notifications')
+    .insert({
+      passenger_id: booking.passenger_id,
+      booking_id: bookingId,
+      trip_id: booking.trip_id,
+      leg: booking.leg,
+      kind: 'cancelled_by_driver',
+      message: `El conductor ha cancelado tu tramo de ${legLabel}. Esta cancelación no afecta a tu fiabilidad.`,
+      created_at: now.toISOString(),
+      retained_until: retainedUntil.toISOString(),
+    })
+  if (noticeError) throw noticeError
+  return updated
 }
 
 // Comprueba que el proyecto responde y acepta la clave pública, sin depender de ninguna tabla.

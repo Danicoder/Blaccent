@@ -16,7 +16,12 @@ import {
   withdrawEstimate,
   requestTripSeat,
   getBookingRequests,
+  getMyBookings,
+  getPassengerNotices,
+  markPassengerNoticeRead,
   respondToBooking,
+  cancelPassengerBooking,
+  cancelBookingByDriver,
 } from '../services/supabase.js'
 import { getRouteDistances } from '../services/routing.js'
 import { reverseGeocodeOrigin, searchOriginResults } from '../services/geocoding.js'
@@ -43,7 +48,12 @@ vi.mock('../services/supabase.js', () => ({
   withdrawEstimate: vi.fn(),
   requestTripSeat: vi.fn(),
   getBookingRequests: vi.fn(),
+  getMyBookings: vi.fn(),
+  getPassengerNotices: vi.fn(),
+  markPassengerNoticeRead: vi.fn(),
   respondToBooking: vi.fn(),
+  cancelPassengerBooking: vi.fn(),
+  cancelBookingByDriver: vi.fn(),
   signInWithOtp: vi.fn(),
   signOut: vi.fn(),
   supabase: { auth: { onAuthStateChange: vi.fn() } },
@@ -71,12 +81,22 @@ beforeEach(() => {
   withdrawEstimate.mockReset()
   requestTripSeat.mockReset()
   getBookingRequests.mockReset()
+  getMyBookings.mockReset()
+  getPassengerNotices.mockReset()
+  markPassengerNoticeRead.mockReset()
   respondToBooking.mockReset()
+  cancelPassengerBooking.mockReset()
+  cancelBookingByDriver.mockReset()
   acceptEstimate.mockResolvedValue({ status: 'accepted' })
   withdrawEstimate.mockResolvedValue(null)
   requestTripSeat.mockResolvedValue([])
   getBookingRequests.mockResolvedValue([])
+  getMyBookings.mockResolvedValue([])
+  getPassengerNotices.mockResolvedValue([])
+  markPassengerNoticeRead.mockResolvedValue({ read_at: new Date().toISOString() })
   respondToBooking.mockResolvedValue({ status: 'confirmed' })
+  cancelPassengerBooking.mockResolvedValue({ status: 'cancelled_by_passenger' })
+  cancelBookingByDriver.mockResolvedValue({ status: 'cancelled_by_driver' })
   getOriginFavorites.mockResolvedValue([])
   reverseGeocodeOrigin.mockResolvedValue('Calle Mayor 10, Alicante')
   searchOriginResults.mockResolvedValue([
@@ -296,6 +316,63 @@ describe('App', () => {
       bookingId: 'booking-1',
       status: 'confirmed',
     })
+  })
+
+  it('muestra al pasajero el aviso de cancelación del conductor', async () => {
+    checkSupabaseConnection.mockResolvedValue(undefined)
+    getBookingRequests.mockResolvedValue([])
+    getMyBookings.mockResolvedValue([])
+    getPassengerNotices.mockResolvedValue([
+      {
+        id: 'notice-1',
+        kind: 'cancelled_by_driver',
+        message: 'El conductor ha cancelado tu tramo de ida. Esta cancelación no afecta a tu fiabilidad.',
+        read_at: null,
+      },
+    ])
+
+    const wrapper = mount(App)
+    await flushPromises()
+    await wrapper.get('#requests-tab').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Avisos de cancelación')
+    expect(wrapper.text()).toContain('Esta cancelación no afecta a tu fiabilidad')
+    const markButton = wrapper.findAll('button')
+      .find((button) => button.text() === 'Marcar como leído')
+    await markButton.trigger('click')
+    expect(markPassengerNoticeRead).toHaveBeenCalledWith('notice-1')
+  })
+
+  it('permite cancelar una reserva como pasajero con aviso previo', async () => {
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    checkSupabaseConnection.mockResolvedValue(undefined)
+    getBookingRequests.mockResolvedValue([])
+    getMyBookings.mockResolvedValue([
+      {
+        id: 'booking-my-1',
+        leg: 'outbound',
+        status: 'confirmed',
+        trip: {
+          origin: 'Alicante',
+          destination: 'Panoramis',
+          travel_date: '2026-11-30',
+          departure_time: '08:00',
+        },
+      },
+    ])
+
+    const wrapper = mount(App)
+    await flushPromises()
+    await wrapper.get('#requests-tab').trigger('click')
+    await flushPromises()
+
+    const cancelButton = wrapper.findAll('button')
+      .find((button) => button.text() === 'Cancelar tramo')
+    await cancelButton.trigger('click')
+
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('podrá influir'))
+    expect(cancelPassengerBooking).toHaveBeenCalledWith({ bookingId: 'booking-my-1' })
   })
 
   it('muestra estimaciones informativas y permite retirar por rechazo del parking', async () => {

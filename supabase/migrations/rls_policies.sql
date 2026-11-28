@@ -141,7 +141,8 @@ create table if not exists public.bookings (
   trip_id uuid not null references public.trips(id) on delete cascade,
   passenger_id uuid not null references auth.users(id) on delete cascade default auth.uid(),
   leg text not null check (leg in ('outbound', 'return')),
-  status text not null default 'pending' check (status in ('pending', 'confirmed', 'rejected', 'withdrawn')),
+  status text not null default 'pending'
+    check (status in ('pending', 'confirmed', 'rejected', 'withdrawn', 'cancelled_by_passenger', 'cancelled_by_driver')),
   estimate_snapshot jsonb not null,
   created_at timestamptz not null default now(),
   decided_at timestamptz,
@@ -237,3 +238,131 @@ create trigger bookings_check_capacity
 
 revoke all on public.bookings from anon;
 grant select, insert, update on public.bookings to authenticated;
+
+create table if not exists public.booking_cancellations (
+  id uuid primary key default gen_random_uuid(),
+  booking_id uuid not null references public.bookings(id) on delete cascade,
+  trip_id uuid not null references public.trips(id) on delete cascade,
+  passenger_id uuid not null references auth.users(id) on delete cascade,
+  leg text not null check (leg in ('outbound', 'return')),
+  cancelled_by text not null check (cancelled_by in ('passenger', 'driver')),
+  classification text check (classification in ('ordinary', 'late') or classification is null),
+  occurred_at timestamptz not null default now(),
+  retained_until timestamptz not null default (now() + interval '6 months')
+);
+
+alter table public.booking_cancellations enable row level security;
+
+drop policy if exists "booking_cancellations_owner_or_driver_select" on public.booking_cancellations;
+create policy "booking_cancellations_owner_or_driver_select"
+  on public.booking_cancellations for select
+  to authenticated
+  using (
+    passenger_id = auth.uid()
+    or exists (
+      select 1 from public.trips
+      where public.trips.id = trip_id
+        and public.trips.driver_id = auth.uid()
+    )
+  );
+
+drop policy if exists "booking_cancellations_owner_insert" on public.booking_cancellations;
+create policy "booking_cancellations_owner_insert"
+  on public.booking_cancellations for insert
+  to authenticated
+  with check (
+    passenger_id = auth.uid()
+    or exists (
+      select 1 from public.trips
+      where public.trips.id = trip_id
+        and public.trips.driver_id = auth.uid()
+    )
+  );
+
+revoke all on public.booking_cancellations from anon;
+grant select, insert on public.booking_cancellations to authenticated;
+
+create table if not exists public.booking_notifications (
+  id uuid primary key default gen_random_uuid(),
+  passenger_id uuid not null references auth.users(id) on delete cascade,
+  booking_id uuid not null references public.bookings(id) on delete cascade,
+  trip_id uuid not null references public.trips(id) on delete cascade,
+  leg text not null check (leg in ('outbound', 'return')),
+  kind text not null check (kind = 'cancelled_by_driver'),
+  message text not null,
+  read_at timestamptz,
+  created_at timestamptz not null default now(),
+  retained_until timestamptz not null default (now() + interval '6 months')
+);
+
+alter table public.booking_notifications enable row level security;
+
+drop policy if exists "booking_notifications_owner_select" on public.booking_notifications;
+create policy "booking_notifications_owner_select"
+  on public.booking_notifications for select
+  to authenticated
+  using (passenger_id = auth.uid());
+
+drop policy if exists "booking_notifications_driver_insert" on public.booking_notifications;
+create policy "booking_notifications_driver_insert"
+  on public.booking_notifications for insert
+  to authenticated
+  with check (
+    exists (
+      select 1 from public.trips
+      where public.trips.id = trip_id
+        and public.trips.driver_id = auth.uid()
+    )
+  );
+
+drop policy if exists "booking_notifications_owner_update" on public.booking_notifications;
+create policy "booking_notifications_owner_update"
+  on public.booking_notifications for update
+  to authenticated
+  using (passenger_id = auth.uid())
+  with check (passenger_id = auth.uid());
+
+revoke all on public.booking_notifications from anon;
+grant select, insert, update on public.booking_notifications to authenticated;
+
+create or replace function public.enforce_booking_status_transition()
+returns trigger
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  is_driver boolean;
+begin
+  select exists (
+    select 1 from public.trips
+    where id = new.trip_id
+      and driver_id = auth.uid()
+  ) into is_driver;
+
+  if auth.uid() = new.passenger_id then
+    if new.status not in ('withdrawn', 'cancelled_by_passenger')
+      and new.status is distinct from old.status then
+      raise exception 'El pasajero solo puede retirar o cancelar su solicitud';
+    end if;
+  elsif is_driver then
+    if new.status not in ('pending', 'confirmed', 'rejected', 'cancelled_by_driver') then
+      raise exception 'Estado de reserva no permitido';
+    end if;
+  else
+    raise exception 'No tienes permiso para cambiar esta reserva';
+  end if;
+
+  if new.status = 'cancelled_by_passenger'
+    and old.status not in ('pending', 'confirmed') then
+    raise exception 'Solo puede cancelarse una solicitud pendiente o confirmada';
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists bookings_status_transition on public.bookings;
+create trigger bookings_status_transition
+  before update of status on public.bookings
+  for each row execute function public.enforce_booking_status_transition();

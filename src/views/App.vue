@@ -14,7 +14,12 @@ import {
   withdrawEstimate as withdrawEstimateAcceptance,
   requestTripSeat,
   getBookingRequests,
+  getMyBookings,
+  getPassengerNotices,
+  markPassengerNoticeRead,
   respondToBooking,
+  cancelPassengerBooking,
+  cancelBookingByDriver,
   signOut,
   supabase,
 } from '../services/supabase.js'
@@ -61,6 +66,8 @@ const estimateMessage = ref('')
 const acceptEstimateTerms = ref(false)
 const estimateAcceptanceSnapshot = ref(null)
 const bookingRequests = ref([])
+const myBookings = ref([])
+const passengerNotices = ref([])
 const bookingRequestsMessage = ref('')
 const bookingMessage = ref('')
 const loadingBookingRequests = ref(false)
@@ -617,7 +624,14 @@ async function loadBookingRequests() {
   loadingBookingRequests.value = true
   bookingRequestsMessage.value = ''
   try {
-    bookingRequests.value = await getBookingRequests()
+    const [requests, reservations, notices] = await Promise.all([
+      getBookingRequests(),
+      getMyBookings(),
+      getPassengerNotices(),
+    ])
+    bookingRequests.value = requests
+    myBookings.value = reservations
+    passengerNotices.value = notices
   } catch (error) {
     bookingRequestsMessage.value = error.message
   } finally {
@@ -659,6 +673,47 @@ async function decideBooking(booking, status) {
     bookingRequestsMessage.value = error.message
   } finally {
     respondingBookingId.value = null
+  }
+}
+
+async function cancelPassenger(booking) {
+  const trip = booking.trip
+  const time = booking.leg === 'return' ? trip?.return_time : trip?.departure_time
+  const warning = 'La cancelación quedará registrada y podrá influir en tu fiabilidad.'
+  if (!window.confirm(`${warning}\n¿Cancelar el tramo ${booking.leg === 'outbound' ? 'de ida' : 'de vuelta'}?`)) return
+  try {
+    await cancelPassengerBooking({ bookingId: booking.id })
+    myBookings.value = myBookings.value.map((item) =>
+      item.id === booking.id
+        ? { ...item, status: 'cancelled_by_passenger', decided_at: new Date().toISOString() }
+        : item)
+  } catch (error) {
+    bookingRequestsMessage.value = error.message
+  }
+}
+
+async function cancelByDriver(booking) {
+  if (!window.confirm('¿Cancelar este tramo para todos los pasajeros afectados?')) return
+  try {
+    await cancelBookingByDriver({ bookingId: booking.id })
+    bookingRequests.value = bookingRequests.value.map((item) =>
+      item.id === booking.id
+        ? { ...item, status: 'cancelled_by_driver', decided_at: new Date().toISOString() }
+        : item)
+  } catch (error) {
+    bookingRequestsMessage.value = error.message
+  }
+}
+
+async function markNoticeRead(notice) {
+  try {
+    await markPassengerNoticeRead(notice.id)
+    passengerNotices.value = passengerNotices.value.map((item) =>
+      item.id === notice.id
+        ? { ...item, read_at: new Date().toISOString(), readAt: new Date().toISOString() }
+        : item)
+  } catch (error) {
+    bookingRequestsMessage.value = error.message
   }
 }
 
@@ -1021,6 +1076,47 @@ function openPublishedTrips() {
         <p v-else-if="bookingRequests.length === 0" :class="$style.emptyState">
           No hay solicitudes pendientes ni recibidas.
         </p>
+        <section v-if="passengerNotices.length" aria-labelledby="passenger-notices-title">
+          <h3 id="passenger-notices-title">Avisos de cancelación</h3>
+          <div :class="$style.results">
+            <article
+              v-for="notice in passengerNotices"
+              :key="`notice-${notice.id}`"
+              :class="$style.resultCard"
+            >
+              <p>{{ notice.message }}</p>
+              <p v-if="!(notice.read_at || notice.readAt)">
+                <strong>Aviso pendiente de leer</strong>
+              </p>
+              <button
+                v-if="!(notice.read_at || notice.readAt)"
+                type="button"
+                @click="markNoticeRead(notice)"
+              >
+                Marcar como leído
+              </button>
+            </article>
+          </div>
+        </section>
+        <section v-if="myBookings.length" aria-labelledby="my-bookings-title">
+          <h3 id="my-bookings-title">Mis reservas y solicitudes</h3>
+          <div :class="$style.results">
+            <article v-for="booking in myBookings" :key="`my-${booking.id}`" :class="$style.resultCard">
+              <p>
+                {{ booking.trip?.origin || 'Origen' }} → {{ booking.trip?.destination || 'Panoramis' }}
+              </p>
+              <p>{{ booking.trip?.travel_date || '' }} · {{ booking.leg === 'outbound' ? 'Ida' : 'Vuelta' }}</p>
+              <p>Estado: <strong>{{ booking.status }}</strong></p>
+              <button
+                v-if="['pending', 'confirmed'].includes(booking.status)"
+                type="button"
+                @click="cancelPassenger(booking)"
+              >
+                Cancelar tramo
+              </button>
+            </article>
+          </div>
+        </section>
         <div v-else :class="$style.results">
           <article v-for="booking in bookingRequests" :key="booking.id" :class="$style.resultCard">
             <h3>
@@ -1047,6 +1143,13 @@ function openPublishedTrips() {
                 Rechazar
               </button>
             </template>
+            <button
+              v-if="['pending', 'confirmed'].includes(booking.status)"
+              type="button"
+              @click="cancelByDriver(booking)"
+            >
+              Cancelar tramo como conductor
+            </button>
           </article>
         </div>
       </section>
