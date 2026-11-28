@@ -23,6 +23,7 @@ import {
   closeBookingLeg,
   undoBookingAbsence,
   getBookingResults,
+  getDetailedHistory,
   signOut,
   supabase,
 } from '../services/supabase.js'
@@ -72,6 +73,8 @@ const bookingRequests = ref([])
 const myBookings = ref([])
 const passengerNotices = ref([])
 const bookingResults = ref([])
+const detailedHistory = ref(null)
+const historyMessage = ref('')
 const bookingRequestsMessage = ref('')
 const bookingMessage = ref('')
 const loadingBookingRequests = ref(false)
@@ -734,6 +737,13 @@ function bookingResult(booking) {
     item.booking_id === booking.id || item.bookingId === booking.id)
 }
 
+function cancellationClassificationLabel(item) {
+  const classification = item.classification
+  if (classification === 'ordinary') return 'ordinaria'
+  if (classification === 'late') return 'tardía'
+  return 'cancelada por el conductor'
+}
+
 async function markNoticeRead(notice) {
   try {
     await markPassengerNoticeRead(notice.id)
@@ -743,6 +753,17 @@ async function markNoticeRead(notice) {
         : item)
   } catch (error) {
     bookingRequestsMessage.value = error.message
+  }
+}
+
+async function openHistory(includeAdmin = false) {
+  activeTab.value = 'history'
+  historyMessage.value = ''
+  detailedHistory.value = null
+  try {
+    detailedHistory.value = await getDetailedHistory({ includeAdmin })
+  } catch (error) {
+    historyMessage.value = error.message
   }
 }
 
@@ -828,6 +849,17 @@ function openPublishedTrips() {
           @click="openBookingRequests"
         >
           Solicitudes
+        </button>
+        <button
+          id="history-tab"
+          type="button"
+          role="tab"
+          aria-controls="history-panel"
+          :aria-selected="activeTab === 'history'"
+          :class="[$style.tab, activeTab === 'history' && $style.activeTab]"
+          @click="openHistory(false)"
+        >
+          Mi historial
         </button>
       </div>
 
@@ -1201,6 +1233,57 @@ function openPublishedTrips() {
             </button>
           </article>
         </div>
+      </section>
+
+      <section
+        v-else-if="activeTab === 'history'"
+        id="history-panel"
+        role="tabpanel"
+        aria-labelledby="history-tab"
+        :class="$style.card"
+      >
+        <h2 :class="$style.sectionTitle">Historial detallado</h2>
+        <p :class="$style.disclaimer">
+          Visible solo para ti. Administración autorizada puede consultar el historial completo.
+        </p>
+        <button type="button" @click="openHistory(false)">Mi historial</button>
+        <button type="button" @click="openHistory(true)">Historial de administración</button>
+        <p v-if="historyMessage" role="alert">{{ historyMessage }}</p>
+        <template v-if="detailedHistory">
+          <p><strong>Vista:</strong> {{ detailedHistory.mode === 'admin' ? 'Administración autorizada' : 'Titular' }}</p>
+          <h3>Cancelaciones</h3>
+          <p v-if="detailedHistory.cancellations.length === 0" :class="$style.emptyState">
+            No hay cancelaciones dentro del periodo de seis meses.
+          </p>
+          <ul v-else>
+            <li v-for="item in detailedHistory.cancellations" :key="item.id">
+              {{ item.leg === 'outbound' ? 'Ida' : 'Vuelta' }} ·
+              {{ item.cancelled_by || item.cancelledBy }} ·
+              {{ cancellationClassificationLabel(item) }} ·
+              {{ item.occurred_at || item.occurredAt }}
+            </li>
+          </ul>
+          <h3>Cierres y ausencias</h3>
+          <p v-if="detailedHistory.results.length === 0" :class="$style.emptyState">
+            No hay resultados de tramos dentro del periodo de seis meses.
+          </p>
+          <ul v-else>
+            <li v-for="item in detailedHistory.results" :key="item.id">
+              {{ item.leg === 'outbound' ? 'Ida' : 'Vuelta' }} ·
+              {{ item.result === 'completed' ? 'Viaje completado' : 'Ausencia' }}
+            </li>
+          </ul>
+          <h3>Correcciones de ausencias</h3>
+          <p v-if="detailedHistory.corrections.length === 0" :class="$style.emptyState">
+            No hay correcciones dentro del periodo de seis meses.
+          </p>
+          <ul v-else>
+            <li v-for="item in detailedHistory.corrections" :key="item.id">
+              Ausencia deshecha · corregida a viaje completado ·
+              {{ item.corrected_at || item.correctedAt }}
+            </li>
+          </ul>
+        </template>
       </section>
 
       <section

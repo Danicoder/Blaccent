@@ -935,6 +935,99 @@ export async function getBookingResults() {
   return data
 }
 
+export async function getDetailedHistory({ includeAdmin = false } = {}) {
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (!import.meta.env.DEV) throw new Error('Debes iniciar sesion')
+    const now = Date.now()
+    const cancellations = getDemoBookingCancellations()
+      .filter((item) => new Date(item.retainedUntil).getTime() > now)
+    const results = getDemoBookingResults()
+      .filter((item) => new Date(item.retainedUntil).getTime() > now)
+    const corrections = getDemoBookingResultCorrections()
+      .filter((item) => new Date(item.retainedUntil).getTime() > now)
+    return { cancellations, results, corrections, mode: 'owner' }
+  }
+
+  let authorizedAdmin = false
+  if (includeAdmin) {
+    const { data: profile, error: profileError } = await supabase
+      .from('profiles')
+      .select('is_admin')
+      .eq('id', sessionData.session.user.id)
+      .maybeSingle()
+    if (profileError) throw profileError
+    authorizedAdmin = profile?.is_admin === true
+  }
+  if (includeAdmin && !authorizedAdmin) {
+    throw new Error('Solo administración autorizada puede consultar este historial')
+  }
+
+  const nowIso = new Date().toISOString()
+  let cancellationQuery = supabase
+    .from('booking_cancellations')
+    .select('id, booking_id, trip_id, passenger_id, leg, cancelled_by, classification, occurred_at, retained_until')
+    .gt('retained_until', nowIso)
+  let resultQuery = supabase
+    .from('booking_results')
+    .select('id, booking_id, trip_id, passenger_id, leg, result, recorded_by, recorded_at, undo_deadline, retained_until')
+    .gt('retained_until', nowIso)
+
+  if (!authorizedAdmin) {
+    cancellationQuery = cancellationQuery.eq('passenger_id', sessionData.session.user.id)
+    resultQuery = resultQuery.eq('passenger_id', sessionData.session.user.id)
+  }
+
+  const [cancellations, results] = await Promise.all([
+    cancellationQuery.order('occurred_at', { ascending: false }),
+    resultQuery.order('recorded_at', { ascending: false }),
+  ])
+  if (cancellations.error) throw cancellations.error
+  if (results.error) throw results.error
+
+  let correctionQuery = supabase
+    .from('booking_result_corrections')
+    .select('id, result_id, booking_id, corrected_by, previous_result, corrected_result, corrected_at, retained_until')
+    .gt('retained_until', nowIso)
+  if (!authorizedAdmin) {
+    const bookingIds = results.data.map((item) => item.booking_id)
+    if (bookingIds.length) {
+      correctionQuery = correctionQuery.in('booking_id', bookingIds)
+    } else {
+      correctionQuery = correctionQuery.eq('booking_id', '00000000-0000-0000-0000-000000000000')
+    }
+  }
+  const corrections = await correctionQuery.order('corrected_at', { ascending: false })
+  if (corrections.error) throw corrections.error
+
+  return {
+    cancellations: cancellations.data,
+    results: results.data,
+    corrections: corrections.data,
+    mode: authorizedAdmin ? 'admin' : 'owner',
+  }
+}
+
+export async function purgeExpiredHistory() {
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (!import.meta.env.DEV) throw new Error('Debes iniciar sesion')
+    const now = Date.now()
+    saveDemoBookingCancellations(getDemoBookingCancellations()
+      .filter((item) => new Date(item.retainedUntil).getTime() > now))
+    saveDemoBookingResults(getDemoBookingResults()
+      .filter((item) => new Date(item.retainedUntil).getTime() > now))
+    saveDemoBookingResultCorrections(getDemoBookingResultCorrections()
+      .filter((item) => new Date(item.retainedUntil).getTime() > now))
+    saveDemoBookingNotifications(getDemoBookingNotifications()
+      .filter((item) => new Date(item.retainedUntil).getTime() > now))
+    return
+  }
+  throw new Error('La eliminación vencida debe ejecutarse por una tarea de administración')
+}
+
 // Comprueba que el proyecto responde y acepta la clave pública, sin depender de ninguna tabla.
 export async function checkSupabaseConnection() {
   const response = await fetch(`${supabaseUrl}/auth/v1/settings`, {

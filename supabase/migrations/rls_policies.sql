@@ -421,6 +421,80 @@ revoke all on public.booking_result_corrections from anon;
 grant select, insert, update on public.booking_results to authenticated;
 grant select, insert on public.booking_result_corrections to authenticated;
 
+create table if not exists public.profiles (
+  id uuid primary key references auth.users(id) on delete cascade,
+  is_admin boolean not null default false,
+  created_at timestamptz not null default now()
+);
+
+alter table public.profiles enable row level security;
+
+drop policy if exists "profiles_owner_select" on public.profiles;
+create policy "profiles_owner_select"
+  on public.profiles for select
+  to authenticated
+  using (id = auth.uid());
+
+insert into public.profiles (id)
+select id from auth.users
+on conflict (id) do nothing;
+
+create or replace function public.is_authorized_admin()
+returns boolean
+language sql
+security definer
+set search_path = public
+stable
+as $$
+  select exists (
+    select 1
+    from public.profiles
+    where id = auth.uid()
+      and is_admin = true
+  );
+$$;
+
+revoke execute on function public.is_authorized_admin() from public, anon;
+grant execute on function public.is_authorized_admin() to authenticated;
+
+drop policy if exists "booking_cancellations_admin_select" on public.booking_cancellations;
+create policy "booking_cancellations_admin_select"
+  on public.booking_cancellations for select
+  to authenticated
+  using (public.is_authorized_admin());
+
+drop policy if exists "booking_results_admin_select" on public.booking_results;
+create policy "booking_results_admin_select"
+  on public.booking_results for select
+  to authenticated
+  using (public.is_authorized_admin());
+
+drop policy if exists "booking_result_corrections_admin_select" on public.booking_result_corrections;
+create policy "booking_result_corrections_admin_select"
+  on public.booking_result_corrections for select
+  to authenticated
+  using (public.is_authorized_admin());
+
+create or replace function public.purge_expired_activity_history()
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  delete from public.booking_result_corrections
+  where retained_until <= now();
+  delete from public.booking_results
+  where retained_until <= now();
+  delete from public.booking_cancellations
+  where retained_until <= now();
+  delete from public.booking_notifications
+  where retained_until <= now();
+end;
+$$;
+
+revoke execute on function public.purge_expired_activity_history() from public, anon;
+
 create or replace function public.enforce_booking_status_transition()
 returns trigger
 language plpgsql

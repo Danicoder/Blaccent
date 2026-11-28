@@ -14,6 +14,7 @@ import {
   closeBookingLeg,
   undoBookingAbsence,
   getBookingResults,
+  getDetailedHistory,
   getOriginFavorites,
   getPublishedTrips,
   isAllowedAccentureEmail,
@@ -247,6 +248,39 @@ describe('viajes locales sin autenticacion', () => {
     await expect(getBookingResults()).resolves.toEqual([
       expect.objectContaining({ result: 'completed' }),
     ])
+  })
+
+  it('consulta historial privado filtrando eventos vencidos', async () => {
+    vi.stubEnv('DEV', true)
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-28T06:00:00'))
+    localTrips.set('blaccent-demo-booking-cancellations', JSON.stringify([
+      {
+        id: 'active-cancel',
+        cancelledBy: 'passenger',
+        classification: 'ordinary',
+        leg: 'outbound',
+        occurredAt: '2026-11-28T05:00:00.000Z',
+        retainedUntil: '2027-05-28T06:00:00.000Z',
+      },
+      {
+        id: 'expired-cancel',
+        cancelledBy: 'passenger',
+        classification: 'late',
+        leg: 'return',
+        occurredAt: '2025-11-28T05:00:00.000Z',
+        retainedUntil: '2026-01-01T00:00:00.000Z',
+      },
+    ]))
+    localTrips.set('blaccent-demo-booking-results', '[]')
+    localTrips.set('blaccent-demo-booking-result-corrections', '[]')
+
+    await expect(getDetailedHistory()).resolves.toEqual(expect.objectContaining({
+      mode: 'owner',
+      cancellations: [
+        expect.objectContaining({ id: 'active-cancel' }),
+      ],
+    }))
   })
 
   it('notifica al pasajero cuando el conductor cancela el tramo', async () => {

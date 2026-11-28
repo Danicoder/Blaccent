@@ -25,6 +25,7 @@ import {
   closeBookingLeg,
   undoBookingAbsence,
   getBookingResults,
+  getDetailedHistory,
 } from '../services/supabase.js'
 import { getRouteDistances } from '../services/routing.js'
 import { reverseGeocodeOrigin, searchOriginResults } from '../services/geocoding.js'
@@ -60,6 +61,7 @@ vi.mock('../services/supabase.js', () => ({
   closeBookingLeg: vi.fn(),
   undoBookingAbsence: vi.fn(),
   getBookingResults: vi.fn(),
+  getDetailedHistory: vi.fn(),
   signInWithOtp: vi.fn(),
   signOut: vi.fn(),
   supabase: { auth: { onAuthStateChange: vi.fn() } },
@@ -96,6 +98,7 @@ beforeEach(() => {
   closeBookingLeg.mockReset()
   undoBookingAbsence.mockReset()
   getBookingResults.mockReset()
+  getDetailedHistory.mockReset()
   acceptEstimate.mockResolvedValue({ status: 'accepted' })
   withdrawEstimate.mockResolvedValue(null)
   requestTripSeat.mockResolvedValue([])
@@ -109,6 +112,12 @@ beforeEach(() => {
   closeBookingLeg.mockResolvedValue({ result: 'completed' })
   undoBookingAbsence.mockResolvedValue({ result: 'completed' })
   getBookingResults.mockResolvedValue([])
+  getDetailedHistory.mockResolvedValue({
+    cancellations: [],
+    results: [],
+    corrections: [],
+    mode: 'owner',
+  })
   getOriginFavorites.mockResolvedValue([])
   reverseGeocodeOrigin.mockResolvedValue('Calle Mayor 10, Alicante')
   searchOriginResults.mockResolvedValue([
@@ -328,6 +337,36 @@ describe('App', () => {
       bookingId: 'booking-1',
       status: 'confirmed',
     })
+  })
+
+  it('muestra el historial detallado solo desde su pestaña privada', async () => {
+    checkSupabaseConnection.mockResolvedValue(undefined)
+    getDetailedHistory.mockResolvedValue({
+      cancellations: [
+        {
+          id: 'cancel-1',
+          leg: 'outbound',
+          cancelled_by: 'passenger',
+          classification: 'late',
+          occurred_at: '2026-11-28T06:00:00Z',
+        },
+      ],
+      results: [
+        { id: 'result-1', leg: 'outbound', result: 'completed' },
+      ],
+      corrections: [],
+      mode: 'owner',
+    })
+
+    const wrapper = mount(App)
+    await flushPromises()
+    await wrapper.get('#history-tab').trigger('click')
+    await flushPromises()
+
+    expect(getDetailedHistory).toHaveBeenCalledWith({ includeAdmin: false })
+    expect(wrapper.text()).toContain('Historial detallado')
+    expect(wrapper.text()).toContain('Cancelaciones')
+    expect(wrapper.text()).toContain('tardía')
   })
 
   it('permite al conductor clasificar una reserva cerrada y deshacer ausencia', async () => {
