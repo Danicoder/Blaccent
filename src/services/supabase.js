@@ -1,5 +1,6 @@
 import { createClient } from '@supabase/supabase-js'
 import { classifyPassengerCancellation } from './cancellations.js'
+import { calculateReliabilityIndicator } from './reliability.js'
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY
@@ -358,7 +359,7 @@ export async function getBookingRequests() {
 
   const { data: trips, error: tripsError } = await supabase
     .from('trips')
-    .select('id, origin, destination, travel_date, departure_time, return_time, mode, outbound_seats, return_seats')
+    .select('id, driver_id, origin, destination, travel_date, departure_time, return_time, mode, outbound_seats, return_seats')
     .eq('driver_id', sessionData.session.user.id)
   if (tripsError) throw tripsError
   if (!trips.length) return []
@@ -485,7 +486,7 @@ export async function getMyBookings() {
   const tripIds = [...new Set(data.map((booking) => booking.trip_id))]
   const { data: trips, error: tripsError } = await supabase
     .from('trips')
-    .select('id, origin, destination, travel_date, departure_time, return_time, mode, outbound_seats, return_seats')
+    .select('id, driver_id, origin, destination, travel_date, departure_time, return_time, mode, outbound_seats, return_seats')
     .in('id', tripIds)
   if (tripsError) throw tripsError
   const tripsById = new Map(trips.map((trip) => [trip.id, trip]))
@@ -933,6 +934,41 @@ export async function getBookingResults() {
     .order('recorded_at', { ascending: false })
   if (error) throw error
   return data
+}
+
+export async function getReliabilityIndicator({ targetUserId }) {
+  if (!targetUserId) throw new Error('Selecciona el usuario cuyo indicador quieres consultar')
+
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (!import.meta.env.DEV) throw new Error('Debes iniciar sesion')
+    const targetPassengerId = targetUserId === 'demo-driver'
+      ? 'demo-passenger'
+      : targetUserId
+    const cancellations = getDemoBookingCancellations()
+      .filter((item) => (item.passengerId || item.passenger_id) === targetPassengerId)
+    const results = getDemoBookingResults()
+      .filter((item) => (item.passengerId || item.passenger_id) === targetPassengerId)
+    const targetBookingIds = new Set([
+      ...cancellations.map((item) => item.bookingId || item.booking_id),
+      ...results.map((item) => item.bookingId || item.booking_id),
+    ])
+    const corrections = getDemoBookingResultCorrections()
+      .filter((item) => targetBookingIds.has(item.bookingId || item.booking_id))
+    return calculateReliabilityIndicator({ cancellations, results, corrections })
+  }
+
+  const { data, error } = await supabase
+    .rpc('get_reliability_indicator', { target_user_id: targetUserId })
+    .maybeSingle()
+  if (error) throw error
+  if (!data) return { evaluableCount: 0, percentage: null, enoughData: false }
+  return {
+    evaluableCount: data.evaluable_count,
+    percentage: data.enough_data ? data.reliability_percentage : null,
+    enoughData: data.enough_data,
+  }
 }
 
 export async function getDetailedHistory({ includeAdmin = false } = {}) {

@@ -23,6 +23,7 @@ import {
   closeBookingLeg,
   undoBookingAbsence,
   getBookingResults,
+  getReliabilityIndicator,
   getDetailedHistory,
   signOut,
   supabase,
@@ -73,6 +74,7 @@ const bookingRequests = ref([])
 const myBookings = ref([])
 const passengerNotices = ref([])
 const bookingResults = ref([])
+const reliabilityByUserId = ref({})
 const detailedHistory = ref(null)
 const historyMessage = ref('')
 const bookingRequestsMessage = ref('')
@@ -641,6 +643,18 @@ async function loadBookingRequests() {
     myBookings.value = reservations
     passengerNotices.value = notices
     bookingResults.value = results
+
+    const targetIds = new Set([
+      ...requests.map((booking) => booking.passenger_id || booking.passengerId).filter(Boolean),
+      ...reservations.map((booking) => booking.trip?.driver_id || booking.trip?.driverId).filter(Boolean),
+    ])
+    const indicators = await Promise.all(
+      [...targetIds].map(async (targetUserId) => [
+        targetUserId,
+        await getReliabilityIndicator({ targetUserId }),
+      ]),
+    )
+    reliabilityByUserId.value = Object.fromEntries(indicators)
   } catch (error) {
     bookingRequestsMessage.value = error.message
   } finally {
@@ -735,6 +749,18 @@ async function undoAbsence(booking) {
 function bookingResult(booking) {
   return bookingResults.value.find((item) =>
     item.booking_id === booking.id || item.bookingId === booking.id)
+}
+
+function reliabilityForBooking(booking) {
+  const targetUserId = booking.passenger_id || booking.passengerId
+  const indicator = targetUserId ? reliabilityByUserId.value[targetUserId] : null
+  return indicator?.enoughData ? indicator : null
+}
+
+function reliabilityForDriver(booking) {
+  const targetUserId = booking.trip?.driver_id || booking.trip?.driverId
+  const indicator = targetUserId ? reliabilityByUserId.value[targetUserId] : null
+  return indicator?.enoughData ? indicator : null
 }
 
 function cancellationClassificationLabel(item) {
@@ -1168,6 +1194,10 @@ function openPublishedTrips() {
               </p>
               <p>{{ booking.trip?.travel_date || '' }} · {{ booking.leg === 'outbound' ? 'Ida' : 'Vuelta' }}</p>
               <p>Estado: <strong>{{ booking.status }}</strong></p>
+              <p v-if="reliabilityForDriver(booking)">
+                Fiabilidad del conductor:
+                <strong>{{ reliabilityForDriver(booking).percentage }}%</strong>
+              </p>
               <button
                 v-if="['pending', 'confirmed'].includes(booking.status)"
                 type="button"
@@ -1188,6 +1218,10 @@ function openPublishedTrips() {
               {{ booking.leg === 'outbound' ? 'Ida' : 'Vuelta' }}
             </p>
             <p>Estado: <strong>{{ booking.status }}</strong></p>
+            <p v-if="reliabilityForBooking(booking)">
+              Fiabilidad del pasajero:
+              <strong>{{ reliabilityForBooking(booking).percentage }}%</strong>
+            </p>
             <template v-if="booking.status === 'pending'">
               <button
                 type="button"

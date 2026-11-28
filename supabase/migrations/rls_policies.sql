@@ -536,3 +536,107 @@ drop trigger if exists bookings_status_transition on public.bookings;
 create trigger bookings_status_transition
   before update of status on public.bookings
   for each row execute function public.enforce_booking_status_transition();
+
+create or replace function public.get_reliability_indicator(target_user_id uuid)
+returns table (
+  evaluable_count integer,
+  reliability_percentage integer,
+  enough_data boolean
+)
+language plpgsql
+security definer
+set search_path = public
+stable
+as $$
+declare
+  has_context boolean;
+begin
+  select exists (
+    select 1
+    from public.bookings b
+    join public.trips t on t.id = b.trip_id
+    where (
+      b.passenger_id = target_user_id
+      and t.driver_id = auth.uid()
+    ) or (
+      t.driver_id = target_user_id
+      and b.passenger_id = auth.uid()
+    )
+  ) into has_context;
+
+  if not has_context then
+    return query
+    select 0::integer, null::integer, false;
+    return;
+  end;
+
+  return query
+  with cutoff as (
+    select (now() - interval '6 months')::timestamptz as occurred_after
+  ),
+  passenger_cancellations as (
+    select c.booking_id,
+      case c.classification
+        when 'ordinary' then 1::numeric
+        when 'late' then 0.5::numeric
+        else 0::numeric
+      end as points
+    from public.booking_cancellations c, cutoff
+    where c.passenger_id = target_user_id
+      and c.cancelled_by = 'passenger'
+      and c.occurred_at >= cutoff.occurred_after
+  ),
+  corrected_absences as (
+    select distinct cr.booking_id
+    from public.booking_result_corrections cr, cutoff
+    where cr.corrected_at >= cutoff.occurred_after
+      and exists (
+        select 1
+        from public.booking_results r
+        where r.id = cr.result_id
+          and r.passenger_id = target_user_id
+      )
+  ),
+  results as (
+    select r.booking_id,
+      case
+        when ca.booking_id is not null then 1::numeric
+        when r.result = 'completed' then 1::numeric
+        else 0::numeric
+      end as points
+    from public.booking_results r
+    left join corrected_absences ca on ca.booking_id = r.booking_id
+    , cutoff
+    where r.passenger_id = target_user_id
+      and r.recorded_at >= cutoff.occurred_after
+  ),
+  evaluable as (
+    select booking_id, points
+    from passenger_cancellations
+    union all
+    select r.booking_id, r.points
+    from results r
+    where not exists (
+      select 1
+      from passenger_cancellations c
+      where c.booking_id = r.booking_id
+    )
+  ),
+  totals as (
+    select count(*)::integer as evaluable_count,
+      coalesce(sum(points), 0::numeric) as score
+    from evaluable
+  )
+  select totals.evaluable_count,
+    case
+      when totals.evaluable_count >= 5
+        then round(totals.score * 100 / totals.evaluable_count)::integer
+      else null
+    end,
+    totals.evaluable_count >= 5
+  from totals;
+end;
+$$;
+
+revoke execute on function public.get_reliability_indicator(uuid) from public, anon;
+grant execute on function public.get_reliability_indicator(uuid) to authenticated;

@@ -14,6 +14,7 @@ import {
   closeBookingLeg,
   undoBookingAbsence,
   getBookingResults,
+  getReliabilityIndicator,
   getDetailedHistory,
   getOriginFavorites,
   getPublishedTrips,
@@ -248,6 +249,29 @@ describe('viajes locales sin autenticacion', () => {
     await expect(getBookingResults()).resolves.toEqual([
       expect.objectContaining({ result: 'completed' }),
     ])
+  })
+
+  it('devuelve el indicador agregado solo con al menos cinco reservas evaluables', async () => {
+    vi.stubEnv('DEV', true)
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-28T06:00:00'))
+    localTrips.set('blaccent-demo-booking-cancellations', JSON.stringify([
+      { bookingId: '1', passengerId: 'demo-passenger', cancelledBy: 'passenger', classification: 'ordinary', occurredAt: '2026-11-28T05:00:00.000Z' },
+      { bookingId: '2', passengerId: 'demo-passenger', cancelledBy: 'passenger', classification: 'late', occurredAt: '2026-11-28T05:00:00.000Z' },
+      { bookingId: '6', passengerId: 'demo-passenger', cancelledBy: 'driver', classification: null, occurredAt: '2026-11-28T05:00:00.000Z' },
+    ]))
+    localTrips.set('blaccent-demo-booking-results', JSON.stringify([
+      { bookingId: '3', passengerId: 'demo-passenger', result: 'completed', recordedAt: '2026-11-28T05:00:00.000Z' },
+      { bookingId: '4', passengerId: 'demo-passenger', result: 'completed', recordedAt: '2026-11-28T05:00:00.000Z' },
+      { bookingId: '5', passengerId: 'demo-passenger', result: 'absence', recordedAt: '2026-11-28T05:00:00.000Z' },
+    ]))
+    localTrips.set('blaccent-demo-booking-result-corrections', '[]')
+
+    await expect(getReliabilityIndicator({ targetUserId: 'demo-passenger' })).resolves.toEqual({
+      evaluableCount: 5,
+      percentage: 70,
+      enoughData: true,
+    })
   })
 
   it('consulta historial privado filtrando eventos vencidos', async () => {

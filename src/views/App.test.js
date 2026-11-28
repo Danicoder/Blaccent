@@ -25,6 +25,7 @@ import {
   closeBookingLeg,
   undoBookingAbsence,
   getBookingResults,
+  getReliabilityIndicator,
   getDetailedHistory,
 } from '../services/supabase.js'
 import { getRouteDistances } from '../services/routing.js'
@@ -61,6 +62,7 @@ vi.mock('../services/supabase.js', () => ({
   closeBookingLeg: vi.fn(),
   undoBookingAbsence: vi.fn(),
   getBookingResults: vi.fn(),
+  getReliabilityIndicator: vi.fn(),
   getDetailedHistory: vi.fn(),
   signInWithOtp: vi.fn(),
   signOut: vi.fn(),
@@ -98,6 +100,7 @@ beforeEach(() => {
   closeBookingLeg.mockReset()
   undoBookingAbsence.mockReset()
   getBookingResults.mockReset()
+  getReliabilityIndicator.mockReset()
   getDetailedHistory.mockReset()
   acceptEstimate.mockResolvedValue({ status: 'accepted' })
   withdrawEstimate.mockResolvedValue(null)
@@ -112,6 +115,11 @@ beforeEach(() => {
   closeBookingLeg.mockResolvedValue({ result: 'completed' })
   undoBookingAbsence.mockResolvedValue({ result: 'completed' })
   getBookingResults.mockResolvedValue([])
+  getReliabilityIndicator.mockResolvedValue({
+    evaluableCount: 0,
+    percentage: null,
+    enoughData: false,
+  })
   getDetailedHistory.mockResolvedValue({
     cancellations: [],
     results: [],
