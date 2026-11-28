@@ -16,6 +16,10 @@ import {
   getBookingResults,
   getReliabilityIndicator,
   getDetailedHistory,
+  getLiveLegSessions,
+  startLiveLeg,
+  updateLiveLegLocation,
+  endLiveLeg,
   getOriginFavorites,
   getPublishedTrips,
   isAllowedAccentureEmail,
@@ -374,6 +378,47 @@ describe('viajes locales sin autenticacion', () => {
       lat: 100,
       lng: -0.4,
     })).rejects.toThrow('ubicación válida')
+  })
+
+  it('inicia, actualiza y finaliza una sesión de ubicación por tramo', async () => {
+    vi.stubEnv('DEV', true)
+
+    const session = await startLiveLeg({
+      tripId: 'demo-trip',
+      leg: 'outbound',
+    })
+    expect(session.status).toBe('active')
+
+    await expect(updateLiveLegLocation({
+      sessionId: session.id,
+      tripId: 'demo-trip',
+      leg: 'outbound',
+      latitude: 38.345,
+      longitude: -0.483,
+      accuracy: 12,
+      heading: 90,
+      speed: 8,
+    })).resolves.toEqual(expect.objectContaining({
+      status: 'active',
+      current_lat: 38.345,
+      current_lng: -0.483,
+    }))
+
+    await expect(getLiveLegSessions({ tripIds: ['demo-trip'] })).resolves.toEqual([
+      expect.objectContaining({
+        id: session.id,
+        status: 'active',
+      }),
+    ])
+
+    await expect(endLiveLeg({
+      sessionId: session.id,
+      tripId: 'demo-trip',
+      leg: 'outbound',
+    })).resolves.toEqual(expect.objectContaining({
+      status: 'ended',
+      ended_at: expect.any(String),
+    }))
   })
 
   it('mantiene el requisito de sesion fuera del modo desarrollo', async () => {

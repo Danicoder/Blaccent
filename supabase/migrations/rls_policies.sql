@@ -640,3 +640,121 @@ $$;
 
 revoke execute on function public.get_reliability_indicator(uuid) from public, anon;
 grant execute on function public.get_reliability_indicator(uuid) to authenticated;
+
+create table if not exists public.trip_live_sessions (
+  id uuid primary key default gen_random_uuid(),
+  trip_id uuid not null references public.trips(id) on delete cascade,
+  driver_id uuid not null references auth.users(id) on delete cascade default auth.uid(),
+  leg text not null check (leg in ('outbound', 'return')),
+  status text not null default 'active' check (status in ('active', 'ended')),
+  started_at timestamptz not null default now(),
+  ended_at timestamptz,
+  current_lat double precision check (current_lat is null or (current_lat between -90 and 90)),
+  current_lng double precision check (current_lng is null or (current_lng between -180 and 180)),
+  accuracy double precision,
+  heading double precision,
+  speed double precision,
+  updated_at timestamptz not null default now()
+);
+
+create unique index if not exists trip_live_sessions_one_active_per_leg
+  on public.trip_live_sessions (trip_id, leg)
+  where status = 'active';
+
+alter table public.trip_live_sessions enable row level security;
+
+drop policy if exists "live_sessions_driver_select" on public.trip_live_sessions;
+create policy "live_sessions_driver_select"
+  on public.trip_live_sessions for select
+  to authenticated
+  using (
+    driver_id = auth.uid()
+    or exists (
+      select 1
+      from public.trips t
+      join public.bookings b on b.trip_id = t.id
+      where t.id = trip_id
+        and b.passenger_id = auth.uid()
+        and b.leg = trip_live_sessions.leg
+        and b.status = 'confirmed'
+    )
+  );
+
+drop policy if exists "live_sessions_driver_insert" on public.trip_live_sessions;
+create policy "live_sessions_driver_insert"
+  on public.trip_live_sessions for insert
+  to authenticated
+  with check (
+    driver_id = auth.uid()
+    and exists (
+      select 1
+      from public.trips
+      where public.trips.id = trip_id
+        and public.trips.driver_id = auth.uid()
+    )
+  );
+
+drop policy if exists "live_sessions_driver_update" on public.trip_live_sessions;
+create policy "live_sessions_driver_update"
+  on public.trip_live_sessions for update
+  to authenticated
+  using (driver_id = auth.uid())
+  with check (driver_id = auth.uid());
+
+revoke all on public.trip_live_sessions from anon;
+grant select, insert, update on public.trip_live_sessions to authenticated;
+
+create table if not exists public.trip_live_location_samples (
+  id uuid primary key default gen_random_uuid(),
+  session_id uuid not null references public.trip_live_sessions(id) on delete cascade,
+  latitude double precision not null check (latitude between -90 and 90),
+  longitude double precision not null check (longitude between -180 and 180),
+  accuracy double precision,
+  heading double precision,
+  speed double precision,
+  recorded_at timestamptz not null default now()
+);
+
+alter table public.trip_live_location_samples enable row level security;
+
+drop policy if exists "live_location_driver_insert" on public.trip_live_location_samples;
+create policy "live_location_driver_insert"
+  on public.trip_live_location_samples for insert
+  to authenticated
+  with check (
+    exists (
+      select 1
+      from public.trip_live_sessions
+      where public.trip_live_sessions.id = session_id
+        and public.trip_live_sessions.driver_id = auth.uid()
+        and public.trip_live_sessions.status = 'active'
+    )
+  );
+
+drop policy if exists "live_location_authorized_select" on public.trip_live_location_samples;
+create policy "live_location_authorized_select"
+  on public.trip_live_location_samples for select
+  to authenticated
+  using (
+    exists (
+      select 1
+      from public.trip_live_sessions s
+      join public.trips t on t.id = s.trip_id
+      where s.id = session_id
+        and s.status = 'active'
+        and (
+          t.driver_id = auth.uid()
+          or exists (
+            select 1
+            from public.bookings b
+            where b.trip_id = s.trip_id
+              and b.passenger_id = auth.uid()
+              and b.leg = s.leg
+              and b.status = 'confirmed'
+          )
+        )
+    )
+  );
+
+revoke all on public.trip_live_location_samples from anon;
+grant select, insert on public.trip_live_location_samples to authenticated;

@@ -54,7 +54,7 @@ La fuente de verdad de principios y restricciones es [`constitution.md`](./const
 - [x] 8. Como conductor, quiero cerrar cada tramo y clasificar las reservas confirmadas no canceladas como viaje completado o ausencia, pudiendo deshacer una ausencia durante diez minutos, para registrar resultados con trazabilidad. Requires: #5
 - [x] 9. Como usuario, quiero consultar mi historial detallado y que administración autorizada pueda hacerlo, conservado hasta seis meses, para revisar mi actividad. Requires: #6, #8
 - [x] 10. Como conductor o pasajero que revisa una solicitud o reserva con otro usuario, quiero ver únicamente su indicador de fiabilidad agregado si tiene al menos cinco reservas evaluables en los últimos seis meses, calculado como (viajes completados + cancelaciones ordinarias + 0,5 × cancelaciones tardías) / reservas evaluables × 100, para valorar su cumplimiento sin acceder a su historial detallado. Requires: #9
-- [ ] 11. Como conductor, quiero iniciar y finalizar la ubicación en vivo por tramo, para compartirla solo durante el trayecto activo. Requires: #5
+- [x] 11. Como conductor, quiero iniciar y finalizar la ubicación en vivo por tramo, para compartirla solo durante el trayecto activo. Requires: #5
 - [ ] 12. Como pasajero aceptado, quiero consultar la ubicación del conductor durante mi tramo activo, para coordinar la recogida. Requires: #11
 - [ ] 13. Como responsable de administración, quiero consultar y gestionar usuarios, viajes y reservas, y consultar estadísticas de uso, para supervisar la plataforma con los permisos autorizados.
 - [ ] 14. Como responsable de administración, quiero configurar las tarifas orientativas de distancia y el coste estimado de Panoramis, para mantener las estimaciones sin alterar condiciones ya aceptadas.

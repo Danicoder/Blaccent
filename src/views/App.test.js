@@ -27,6 +27,10 @@ import {
   getBookingResults,
   getReliabilityIndicator,
   getDetailedHistory,
+  getLiveLegSessions,
+  startLiveLeg,
+  updateLiveLegLocation,
+  endLiveLeg,
 } from '../services/supabase.js'
 import { getRouteDistances } from '../services/routing.js'
 import { reverseGeocodeOrigin, searchOriginResults } from '../services/geocoding.js'
@@ -64,6 +68,10 @@ vi.mock('../services/supabase.js', () => ({
   getBookingResults: vi.fn(),
   getReliabilityIndicator: vi.fn(),
   getDetailedHistory: vi.fn(),
+  getLiveLegSessions: vi.fn(),
+  startLiveLeg: vi.fn(),
+  updateLiveLegLocation: vi.fn(),
+  endLiveLeg: vi.fn(),
   signInWithOtp: vi.fn(),
   signOut: vi.fn(),
   supabase: { auth: { onAuthStateChange: vi.fn() } },
@@ -102,6 +110,10 @@ beforeEach(() => {
   getBookingResults.mockReset()
   getReliabilityIndicator.mockReset()
   getDetailedHistory.mockReset()
+  getLiveLegSessions.mockReset()
+  startLiveLeg.mockReset()
+  updateLiveLegLocation.mockReset()
+  endLiveLeg.mockReset()
   acceptEstimate.mockResolvedValue({ status: 'accepted' })
   withdrawEstimate.mockResolvedValue(null)
   requestTripSeat.mockResolvedValue([])
@@ -126,6 +138,15 @@ beforeEach(() => {
     corrections: [],
     mode: 'owner',
   })
+  getLiveLegSessions.mockResolvedValue([])
+  startLiveLeg.mockResolvedValue({
+    id: 'live-1',
+    trip_id: 'trip-1',
+    leg: 'outbound',
+    status: 'active',
+  })
+  updateLiveLegLocation.mockResolvedValue({ status: 'active' })
+  endLiveLeg.mockResolvedValue({ status: 'ended' })
   getOriginFavorites.mockResolvedValue([])
   reverseGeocodeOrigin.mockResolvedValue('Calle Mayor 10, Alicante')
   searchOriginResults.mockResolvedValue([

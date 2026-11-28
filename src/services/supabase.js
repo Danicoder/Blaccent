@@ -1045,6 +1045,224 @@ export async function getDetailedHistory({ includeAdmin = false } = {}) {
   }
 }
 
+const demoLiveLegSessionsKey = 'blaccent-demo-live-leg-sessions'
+const demoLiveLocationSamplesKey = 'blaccent-demo-live-location-samples'
+
+function getDemoLiveLegSessions() {
+  const sessions = JSON.parse(localStorage.getItem(demoLiveLegSessionsKey) || '[]')
+  if (!Array.isArray(sessions)) throw new Error('Las sesiones locales no tienen un formato válido')
+  return sessions
+}
+
+function saveDemoLiveLegSessions(sessions) {
+  localStorage.setItem(demoLiveLegSessionsKey, JSON.stringify(sessions))
+  return sessions
+}
+
+function getDemoLiveLocationSamples() {
+  const samples = JSON.parse(localStorage.getItem(demoLiveLocationSamplesKey) || '[]')
+  if (!Array.isArray(samples)) throw new Error('Las ubicaciones locales no tienen un formato válido')
+  return samples
+}
+
+function saveDemoLiveLocationSamples(samples) {
+  localStorage.setItem(demoLiveLocationSamplesKey, JSON.stringify(samples))
+  return samples
+}
+
+export async function getLiveLegSessions({ tripIds = [] } = {}) {
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (!import.meta.env.DEV) throw new Error('Debes iniciar sesion')
+    return getDemoLiveLegSessions().filter((session) =>
+      !tripIds.length || tripIds.includes(session.trip_id))
+  }
+
+  let query = supabase
+    .from('trip_live_sessions')
+    .select('id, trip_id, driver_id, leg, status, started_at, ended_at, current_lat, current_lng, accuracy, heading, speed, updated_at')
+    .order('started_at', { ascending: false })
+  if (tripIds.length) query = query.in('trip_id', tripIds)
+  const { data, error } = await query
+  if (error) throw error
+  return data
+}
+
+export async function startLiveLeg({ tripId, leg }) {
+  if (!tripId) throw new Error('Selecciona un viaje')
+  if (!['outbound', 'return'].includes(leg)) throw new Error('Selecciona un tramo válido')
+
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (!import.meta.env.DEV) throw new Error('Debes iniciar sesion')
+    const sessions = getDemoLiveLegSessions()
+    const existing = sessions.find((session) =>
+      session.trip_id === tripId && session.leg === leg && session.status === 'active')
+    if (existing) return existing
+    const startedAt = new Date().toISOString()
+    const session = {
+      id: `demo-live-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      trip_id: tripId,
+      driver_id: 'demo-driver',
+      leg,
+      status: 'active',
+      started_at: startedAt,
+      ended_at: null,
+      current_lat: null,
+      current_lng: null,
+      accuracy: null,
+      heading: null,
+      speed: null,
+      updated_at: startedAt,
+    }
+    saveDemoLiveLegSessions([...sessions, session])
+    return session
+  }
+
+  const { data: trip, error: tripError } = await supabase
+    .from('trips')
+    .select('id, driver_id')
+    .eq('id', tripId)
+    .single()
+  if (tripError) throw tripError
+  if (trip.driver_id !== sessionData.session.user.id) {
+    throw new Error('Solo el conductor puede iniciar la ubicación')
+  }
+
+  const { data: existing, error: existingError } = await supabase
+    .from('trip_live_sessions')
+    .select('id, trip_id, driver_id, leg, status, started_at, ended_at, current_lat, current_lng, accuracy, heading, speed, updated_at')
+    .eq('trip_id', tripId)
+    .eq('leg', leg)
+    .eq('status', 'active')
+    .maybeSingle()
+  if (existingError) throw existingError
+  if (existing) return existing
+
+  const startedAt = new Date().toISOString()
+  const { data, error } = await supabase
+    .from('trip_live_sessions')
+    .insert({
+      trip_id: tripId,
+      leg,
+      status: 'active',
+      started_at: startedAt,
+      updated_at: startedAt,
+    })
+    .select()
+    .single()
+  if (error) throw error
+  return data
+}
+
+export async function updateLiveLegLocation({ sessionId, tripId, leg, latitude, longitude, accuracy, heading, speed }) {
+  if (!sessionId || !tripId) throw new Error('Selecciona un trayecto activo')
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+    throw new Error('La ubicación recibida no es válida')
+  }
+  if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+    throw new Error('La ubicación recibida está fuera de rango')
+  }
+
+  const updatedAt = new Date().toISOString()
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (!import.meta.env.DEV) throw new Error('Debes iniciar sesion')
+    const sessions = getDemoLiveLegSessions()
+    const updated = sessions.map((session) =>
+      session.id === sessionId && session.status === 'active'
+        ? {
+            ...session,
+            trip_id: tripId,
+            leg,
+            current_lat: latitude,
+            current_lng: longitude,
+            accuracy: accuracy ?? null,
+            heading: heading ?? null,
+            speed: speed ?? null,
+            updated_at: updatedAt,
+          }
+        : session)
+    saveDemoLiveLegSessions(updated)
+    const location = {
+      id: `demo-location-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      session_id: sessionId,
+      latitude,
+      longitude,
+      accuracy: accuracy ?? null,
+      heading: heading ?? null,
+      speed: speed ?? null,
+      recorded_at: updatedAt,
+    }
+    saveDemoLiveLocationSamples([...getDemoLiveLocationSamples(), location])
+    return updated.find((session) => session.id === sessionId) ?? null
+  }
+
+  const { data, error } = await supabase
+    .from('trip_live_sessions')
+    .update({
+      current_lat: latitude,
+      current_lng: longitude,
+      accuracy: accuracy ?? null,
+      heading: heading ?? null,
+      speed: speed ?? null,
+      updated_at: updatedAt,
+    })
+    .eq('id', sessionId)
+    .eq('status', 'active')
+    .select()
+    .single()
+  if (error) throw error
+
+  const { error: sampleError } = await supabase
+    .from('trip_live_location_samples')
+    .insert({
+      session_id: sessionId,
+      latitude,
+      longitude,
+      accuracy: accuracy ?? null,
+      heading: heading ?? null,
+      speed: speed ?? null,
+      recorded_at: updatedAt,
+    })
+  if (sampleError) throw sampleError
+  return data
+}
+
+export async function endLiveLeg({ sessionId, tripId, leg }) {
+  if (!sessionId || !tripId) throw new Error('Selecciona un trayecto activo')
+  const endedAt = new Date().toISOString()
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (!import.meta.env.DEV) throw new Error('Debes iniciar sesion')
+    const sessions = getDemoLiveLegSessions()
+    const updated = sessions.map((session) =>
+      session.id === sessionId
+        ? { ...session, trip_id: tripId, leg, status: 'ended', ended_at: endedAt, updated_at: endedAt }
+        : session)
+    saveDemoLiveLegSessions(updated)
+    return updated.find((session) => session.id === sessionId) ?? null
+  }
+
+  const { data, error } = await supabase
+    .from('trip_live_sessions')
+    .update({
+      status: 'ended',
+      ended_at: endedAt,
+      updated_at: endedAt,
+    })
+    .eq('id', sessionId)
+    .eq('status', 'active')
+    .select()
+    .single()
+  if (error) throw error
+  return data
+}
+
 export async function purgeExpiredHistory() {
   const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
   if (sessionError) throw sessionError

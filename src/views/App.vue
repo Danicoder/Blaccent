@@ -1,5 +1,5 @@
 <script setup>
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   checkSupabaseConnection,
   getCurrentSession,
@@ -25,6 +25,10 @@ import {
   getBookingResults,
   getReliabilityIndicator,
   getDetailedHistory,
+  getLiveLegSessions,
+  startLiveLeg,
+  updateLiveLegLocation,
+  endLiveLeg,
   signOut,
   supabase,
 } from '../services/supabase.js'
@@ -79,6 +83,9 @@ const detailedHistory = ref(null)
 const historyMessage = ref('')
 const bookingRequestsMessage = ref('')
 const bookingMessage = ref('')
+const liveSessionsByLeg = ref({})
+const liveLocationMessage = ref('')
+let liveLocationWatchId = null
 const loadingBookingRequests = ref(false)
 const respondingBookingId = ref(null)
 const routeResult = ref(null)
@@ -231,6 +238,10 @@ onMounted(async () => {
           publishedTrips.value = []
           selectedTrip.value = null
         }
+      })
+
+      onBeforeUnmount(() => {
+        stopLiveLocationWatch()
       })
       session.value = await getCurrentSession()
       if (session.value) await loadPublishedTrips()
@@ -644,6 +655,17 @@ async function loadBookingRequests() {
     passengerNotices.value = notices
     bookingResults.value = results
 
+    const tripIds = [...new Set([
+      ...requests.map((booking) => booking.trip_id || booking.tripId).filter(Boolean),
+      ...reservations.map((booking) => booking.trip_id || booking.tripId).filter(Boolean),
+    ])]
+    const liveSessions = await getLiveLegSessions({ tripIds })
+    liveSessionsByLeg.value = Object.fromEntries(
+      liveSessions
+        .filter((session) => session.status === 'active')
+        .map((session) => [`${session.trip_id}:${session.leg}`, session]),
+    )
+
     const targetIds = new Set([
       ...requests.map((booking) => booking.passenger_id || booking.passengerId).filter(Boolean),
       ...reservations.map((booking) => booking.trip?.driver_id || booking.trip?.driverId).filter(Boolean),
@@ -725,6 +747,84 @@ async function cancelByDriver(booking) {
         : item)
   } catch (error) {
     bookingRequestsMessage.value = error.message
+  }
+}
+
+function liveSessionKey(tripId, leg) {
+  return `${tripId}:${leg}`
+}
+
+function liveSessionForBooking(booking) {
+  const tripId = booking.trip_id || booking.tripId
+  return tripId ? liveSessionsByLeg.value[liveSessionKey(tripId, booking.leg)] : null
+}
+
+function stopLiveLocationWatch() {
+  if (liveLocationWatchId !== null && navigator.geolocation) {
+    navigator.geolocation.clearWatch(liveLocationWatchId)
+  }
+  liveLocationWatchId = null
+}
+
+async function startLiveLocation(booking) {
+  liveLocationMessage.value = ''
+  if (!navigator.geolocation) {
+    liveLocationMessage.value = 'Este navegador no permite compartir la ubicación.'
+    return
+  }
+
+  const tripId = booking.trip_id || booking.tripId
+  try {
+    const session = await startLiveLeg({ tripId, leg: booking.leg })
+    liveSessionsByLeg.value = {
+      ...liveSessionsByLeg.value,
+      [liveSessionKey(tripId, booking.leg)]: session,
+    }
+
+    stopLiveLocationWatch()
+    liveLocationWatchId = navigator.geolocation.watchPosition(
+      async (position) => {
+        try {
+          await updateLiveLegLocation({
+            sessionId: session.id,
+            tripId,
+            leg: booking.leg,
+            latitude: position.coords.latitude,
+            longitude: position.coords.longitude,
+            accuracy: position.coords.accuracy,
+            heading: position.coords.heading,
+            speed: position.coords.speed,
+          })
+        } catch (error) {
+          liveLocationMessage.value = error.message
+        }
+      },
+      (error) => {
+        liveLocationMessage.value = error.code === error.PERMISSION_DENIED
+          ? 'Has denegado el permiso de ubicación.'
+          : 'No se pudo obtener la ubicación del dispositivo.'
+      },
+      { enableHighAccuracy: true, maximumAge: 5000, timeout: 15000 },
+    )
+    liveLocationMessage.value = 'Ubicación en vivo iniciada.'
+  } catch (error) {
+    liveLocationMessage.value = error.message
+  }
+}
+
+async function stopLiveLocation(booking) {
+  const session = liveSessionForBooking(booking)
+  if (!session) return
+  const tripId = booking.trip_id || booking.tripId
+  try {
+    stopLiveLocationWatch()
+    await endLiveLeg({ sessionId: session.id, tripId, leg: booking.leg })
+    const updated = { ...liveSessionsByLeg.value }
+    delete updated[liveSessionKey(tripId, booking.leg)]
+    liveSessionsByLeg.value = updated
+    liveLocationMessage.value = 'Ubicación en vivo finalizada.'
+  } catch (error) {
+    liveLocationMessage.value = error.message
   }
 }
 
@@ -1160,6 +1260,7 @@ function openPublishedTrips() {
         <h2 :class="$style.sectionTitle">Solicitudes de plazas</h2>
         <p v-if="loadingBookingRequests" role="status">Cargando solicitudes…</p>
         <p v-else-if="bookingRequestsMessage" role="alert">{{ bookingRequestsMessage }}</p>
+        <p v-if="liveLocationMessage" role="status">{{ liveLocationMessage }}</p>
         <p v-else-if="bookingRequests.length === 0" :class="$style.emptyState">
           No hay solicitudes pendientes ni recibidas.
         </p>
@@ -1239,6 +1340,20 @@ function openPublishedTrips() {
               </button>
             </template>
             <template v-if="booking.status === 'confirmed'">
+              <button
+                v-if="!liveSessionForBooking(booking)"
+                type="button"
+                @click="startLiveLocation(booking)"
+              >
+                Iniciar ubicación en vivo
+              </button>
+              <button
+                v-else
+                type="button"
+                @click="stopLiveLocation(booking)"
+              >
+                Finalizar ubicación en vivo
+              </button>
               <p v-if="bookingResult(booking)">
                 Resultado: <strong>{{ bookingResult(booking).result || bookingResult(booking).result }}</strong>
               </p>
