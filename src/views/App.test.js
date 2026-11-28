@@ -28,6 +28,7 @@ import {
   getReliabilityIndicator,
   getDetailedHistory,
   getLiveLegSessions,
+  subscribeLiveLegSessions,
   startLiveLeg,
   updateLiveLegLocation,
   endLiveLeg,
@@ -69,6 +70,7 @@ vi.mock('../services/supabase.js', () => ({
   getReliabilityIndicator: vi.fn(),
   getDetailedHistory: vi.fn(),
   getLiveLegSessions: vi.fn(),
+  subscribeLiveLegSessions: vi.fn(),
   startLiveLeg: vi.fn(),
   updateLiveLegLocation: vi.fn(),
   endLiveLeg: vi.fn(),
@@ -111,6 +113,7 @@ beforeEach(() => {
   getReliabilityIndicator.mockReset()
   getDetailedHistory.mockReset()
   getLiveLegSessions.mockReset()
+  subscribeLiveLegSessions.mockReset()
   startLiveLeg.mockReset()
   updateLiveLegLocation.mockReset()
   endLiveLeg.mockReset()
@@ -139,6 +142,7 @@ beforeEach(() => {
     mode: 'owner',
   })
   getLiveLegSessions.mockResolvedValue([])
+  subscribeLiveLegSessions.mockReturnValue(() => {})
   startLiveLeg.mockResolvedValue({
     id: 'live-1',
     trip_id: 'trip-1',
@@ -454,6 +458,48 @@ describe('App', () => {
       .find((button) => button.text() === 'Marcar como leído')
     await markButton.trigger('click')
     expect(markPassengerNoticeRead).toHaveBeenCalledWith('notice-1')
+  })
+
+  it('muestra la ubicación en vivo solo para una reserva confirmada', async () => {
+    checkSupabaseConnection.mockResolvedValue(undefined)
+    getMyBookings.mockResolvedValue([
+      {
+        id: 'booking-live',
+        trip_id: 'trip-live',
+        leg: 'outbound',
+        status: 'confirmed',
+        trip: {
+          origin: 'Alicante',
+          destination: 'Panoramis',
+          travel_date: '2026-11-30',
+        },
+      },
+    ])
+    getLiveLegSessions.mockResolvedValue([
+      {
+        id: 'live-session',
+        trip_id: 'trip-live',
+        leg: 'outbound',
+        status: 'active',
+        current_lat: 38.345,
+        current_lng: -0.483,
+        accuracy: 12,
+        updated_at: '2026-11-28T20:56:50.000Z',
+      },
+    ])
+
+    const wrapper = mount(App)
+    await flushPromises()
+    await wrapper.get('#requests-tab').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Ubicación en vivo')
+    expect(wrapper.text()).toContain('38.34500')
+    expect(wrapper.text()).toContain('-0.48300')
+    expect(wrapper.text()).toContain('12 m')
+    expect(subscribeLiveLegSessions).toHaveBeenCalledWith(expect.objectContaining({
+      tripIds: ['trip-live'],
+    }))
   })
 
   it('permite cancelar una reserva como pasajero con aviso previo', async () => {

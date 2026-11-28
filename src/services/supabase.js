@@ -1089,6 +1089,28 @@ export async function getLiveLegSessions({ tripIds = [] } = {}) {
   return data
 }
 
+export function subscribeLiveLegSessions({ tripIds = [], onUpdate } = {}) {
+  if (typeof supabase.channel !== 'function') return () => {}
+
+  const tripIdSet = new Set(tripIds)
+  const channel = supabase
+    .channel(`blaccent-live-leg-sessions-${Date.now()}`)
+    .on('postgres_changes', {
+      event: '*',
+      schema: 'public',
+      table: 'trip_live_sessions',
+    }, (payload) => {
+      const session = payload.new && payload.new.status ? payload.new : payload.old
+      if (!session || (tripIdSet.size && !tripIdSet.has(session.trip_id))) return
+      onUpdate?.(session)
+    })
+    .subscribe()
+
+  return () => {
+    supabase.removeChannel(channel)
+  }
+}
+
 export async function startLiveLeg({ tripId, leg }) {
   if (!tripId) throw new Error('Selecciona un viaje')
   if (!['outbound', 'return'].includes(leg)) throw new Error('Selecciona un tramo válido')

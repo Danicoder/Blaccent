@@ -758,3 +758,17 @@ create policy "live_location_authorized_select"
 
 revoke all on public.trip_live_location_samples from anon;
 grant select, insert on public.trip_live_location_samples to authenticated;
+
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_publication_tables
+    where pubname = 'supabase_realtime'
+      and schemaname = 'public'
+      and tablename = 'trip_live_sessions'
+  ) then
+    alter publication supabase_realtime add table public.trip_live_sessions;
+  end if;
+end
+$$;

@@ -26,6 +26,7 @@ import {
   getReliabilityIndicator,
   getDetailedHistory,
   getLiveLegSessions,
+  subscribeLiveLegSessions,
   startLiveLeg,
   updateLiveLegLocation,
   endLiveLeg,
@@ -86,6 +87,8 @@ const bookingMessage = ref('')
 const liveSessionsByLeg = ref({})
 const liveLocationMessage = ref('')
 let liveLocationWatchId = null
+let liveLocationSubscription = null
+let liveLocationRefreshTimer = null
 const loadingBookingRequests = ref(false)
 const respondingBookingId = ref(null)
 const routeResult = ref(null)
@@ -665,6 +668,7 @@ async function loadBookingRequests() {
         .filter((session) => session.status === 'active')
         .map((session) => [`${session.trip_id}:${session.leg}`, session]),
     )
+    subscribeToLiveLegSessions(tripIds)
 
     const targetIds = new Set([
       ...requests.map((booking) => booking.passenger_id || booking.passengerId).filter(Boolean),
@@ -757,6 +761,53 @@ function liveSessionKey(tripId, leg) {
 function liveSessionForBooking(booking) {
   const tripId = booking.trip_id || booking.tripId
   return tripId ? liveSessionsByLeg.value[liveSessionKey(tripId, booking.leg)] : null
+}
+
+function liveLocationForBooking(booking) {
+  if (booking.status !== 'confirmed') return null
+  const session = liveSessionForBooking(booking)
+  if (!session || !Number.isFinite(Number(session.current_lat)) || !Number.isFinite(Number(session.current_lng))) {
+    return null
+  }
+  return session
+}
+
+function liveLocationUpdatedLabel(session) {
+  if (!session?.updated_at) return 'Sin actualizar'
+  const updated = new Date(session.updated_at)
+  if (Number.isNaN(updated.getTime())) return 'Sin actualizar'
+  return updated.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+}
+
+function subscribeToLiveLegSessions(tripIds) {
+  if (liveLocationSubscription) liveLocationSubscription()
+  if (liveLocationRefreshTimer) clearInterval(liveLocationRefreshTimer)
+
+  liveLocationSubscription = subscribeLiveLegSessions({
+    tripIds,
+    onUpdate: (session) => {
+      if (!session?.trip_id || !session?.leg) return
+      const key = liveSessionKey(session.trip_id, session.leg)
+      const updated = { ...liveSessionsByLeg.value }
+      if (session.status === 'active') updated[key] = session
+      else delete updated[key]
+      liveSessionsByLeg.value = updated
+    },
+  })
+
+  liveLocationRefreshTimer = setInterval(async () => {
+    if (document.hidden) return
+    try {
+      const sessions = await getLiveLegSessions({ tripIds })
+      liveSessionsByLeg.value = Object.fromEntries(
+        sessions
+          .filter((session) => session.status === 'active')
+          .map((session) => [`${session.trip_id}:${session.leg}`, session]),
+      )
+    } catch {
+      // La siguiente actualización intentará recuperar la ubicación.
+    }
+  }, 15000)
 }
 
 function stopLiveLocationWatch() {
@@ -897,6 +948,14 @@ function openPublishedTrips() {
   activeTab.value = 'published'
   window.scrollTo({ top: 0, behavior: 'smooth' })
 }
+
+onBeforeUnmount(() => {
+  stopLiveLocationWatch()
+  if (liveLocationSubscription) liveLocationSubscription()
+  liveLocationSubscription = null
+  if (liveLocationRefreshTimer) clearInterval(liveLocationRefreshTimer)
+  liveLocationRefreshTimer = null
+})
 </script>
 
 <template>
@@ -1299,6 +1358,22 @@ function openPublishedTrips() {
                 Fiabilidad del conductor:
                 <strong>{{ reliabilityForDriver(booking).percentage }}%</strong>
               </p>
+              <template v-if="booking.status === 'confirmed'">
+                <template v-if="liveLocationForBooking(booking)">
+                  <p role="status">
+                    Ubicación en vivo:
+                    <strong>
+                      {{ Number(liveLocationForBooking(booking).current_lat).toFixed(5) }},
+                      {{ Number(liveLocationForBooking(booking).current_lng).toFixed(5) }}
+                    </strong>
+                  </p>
+                  <p v-if="liveLocationForBooking(booking).accuracy">
+                    Precisión aproximada: {{ Number(liveLocationForBooking(booking).accuracy).toFixed(0) }} m
+                  </p>
+                  <p>Última actualización: {{ liveLocationUpdatedLabel(liveLocationForBooking(booking)) }}</p>
+                </template>
+                <p v-else role="status">El conductor aún no ha compartido una posición en este tramo.</p>
+              </template>
               <button
                 v-if="['pending', 'confirmed'].includes(booking.status)"
                 type="button"
