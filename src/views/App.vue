@@ -25,6 +25,14 @@ import {
   getBookingResults,
   getReliabilityIndicator,
   getDetailedHistory,
+  getAdminProfile,
+  getAdminUsers,
+  getAdminTrips,
+  getAdminBookings,
+  getAdminStats,
+  setAdminUserRole,
+  cancelAdminTrip,
+  cancelAdminBooking,
   getLiveLegSessions,
   subscribeLiveLegSessions,
   startLiveLeg,
@@ -82,6 +90,12 @@ const bookingResults = ref([])
 const reliabilityByUserId = ref({})
 const detailedHistory = ref(null)
 const historyMessage = ref('')
+const isAdmin = ref(false)
+const adminUsers = ref([])
+const adminTrips = ref([])
+const adminBookings = ref([])
+const adminStats = ref({})
+const adminMessage = ref('')
 const bookingRequestsMessage = ref('')
 const bookingMessage = ref('')
 const liveSessionsByLeg = ref({})
@@ -226,6 +240,12 @@ onMounted(async () => {
     await checkSupabaseConnection()
     status.value = 'ok'
     await loadPublishedTrips()
+    try {
+      const adminProfile = await getAdminProfile()
+      isAdmin.value = adminProfile.isAdmin
+    } catch {
+      isAdmin.value = false
+    }
     if (accessEnabled) {
       // Restaurar este bloque al reactivar Magic Link; suscribirse antes de
       // recuperar sesión para recibir el retorno del enlace de correo.
@@ -933,6 +953,57 @@ async function markNoticeRead(notice) {
   }
 }
 
+async function openAdmin() {
+  activeTab.value = 'admin'
+  adminMessage.value = ''
+  try {
+    const [users, trips, bookings, stats] = await Promise.all([
+      getAdminUsers(),
+      getAdminTrips(),
+      getAdminBookings(),
+      getAdminStats(),
+    ])
+    adminUsers.value = users
+    adminTrips.value = trips
+    adminBookings.value = bookings
+    adminStats.value = stats
+  } catch (error) {
+    adminMessage.value = error.message
+  }
+}
+
+async function changeAdminRole(user, isAdminRole) {
+  adminMessage.value = ''
+  try {
+    await setAdminUserRole({ userId: user.id, isAdmin: isAdminRole })
+    await openAdmin()
+  } catch (error) {
+    adminMessage.value = error.message
+  }
+}
+
+async function cancelTripAsAdmin(trip) {
+  if (!window.confirm('¿Cancelar este viaje y sus reservas activas?')) return
+  adminMessage.value = ''
+  try {
+    await cancelAdminTrip(trip.id)
+    await openAdmin()
+  } catch (error) {
+    adminMessage.value = error.message
+  }
+}
+
+async function cancelBookingAsAdmin(booking) {
+  if (!window.confirm('¿Cancelar esta reserva?')) return
+  adminMessage.value = ''
+  try {
+    await cancelAdminBooking(booking.id)
+    await openAdmin()
+  } catch (error) {
+    adminMessage.value = error.message
+  }
+}
+
 async function openHistory(includeAdmin = false) {
   activeTab.value = 'history'
   historyMessage.value = ''
@@ -1045,6 +1116,18 @@ onBeforeUnmount(() => {
           @click="openHistory(false)"
         >
           Mi historial
+        </button>
+        <button
+          v-if="isAdmin"
+          id="admin-tab"
+          type="button"
+          role="tab"
+          aria-controls="admin-panel"
+          :aria-selected="activeTab === 'admin'"
+          :class="[$style.tab, activeTab === 'admin' && $style.activeTab]"
+          @click="openAdmin"
+        >
+          Administración
         </button>
       </div>
 
@@ -1455,6 +1538,75 @@ onBeforeUnmount(() => {
             >
               Cancelar tramo como conductor
             </button>
+          </article>
+        </div>
+      </section>
+
+      <section
+        v-else-if="activeTab === 'admin'"
+        id="admin-panel"
+        role="tabpanel"
+        aria-labelledby="admin-tab"
+        :class="$style.card"
+      >
+        <h2 :class="$style.sectionTitle">Administración</h2>
+        <p :class="$style.disclaimer">Acceso limitado a administración autorizada.</p>
+        <p v-if="adminMessage" role="alert">{{ adminMessage }}</p>
+
+        <h3>Estadísticas de uso</h3>
+        <p>
+          Usuarios: {{ adminStats.users ?? 0 }} · Administradores: {{ adminStats.admins ?? 0 }} ·
+          Viajes: {{ adminStats.trips ?? 0 }} · Reservas: {{ adminStats.bookings ?? 0 }}
+        </p>
+        <p>
+          Viajes activos: {{ adminStats.activeTrips ?? 0 }} · Cancelados: {{ adminStats.cancelledTrips ?? 0 }} ·
+          Confirmadas: {{ adminStats.confirmedBookings ?? 0 }} · Pendientes: {{ adminStats.pendingBookings ?? 0 }}
+        </p>
+
+        <h3>Usuarios</h3>
+        <p v-if="adminUsers.length === 0" :class="$style.emptyState">No hay usuarios para mostrar.</p>
+        <div v-else :class="$style.results">
+          <article v-for="user in adminUsers" :key="user.id" :class="$style.resultCard">
+            <p><strong>{{ user.display_name || user.email || 'Usuario sin correo' }}</strong></p>
+            <p>{{ user.email }}</p>
+            <button
+              v-if="!user.is_admin"
+              type="button"
+              @click="changeAdminRole(user, true)"
+            >Autorizar administración</button>
+            <button
+              v-else
+              type="button"
+              @click="changeAdminRole(user, false)"
+            >Retirar administración</button>
+          </article>
+        </div>
+
+        <h3>Viajes</h3>
+        <p v-if="adminTrips.length === 0" :class="$style.emptyState">No hay viajes para mostrar.</p>
+        <div v-else :class="$style.results">
+          <article v-for="trip in adminTrips" :key="trip.id" :class="$style.resultCard">
+            <p><strong>{{ trip.origin }} → {{ trip.destination }}</strong></p>
+            <p>{{ trip.travel_date }} · {{ trip.departure_time }} · {{ trip.status === 'cancelled' ? 'Cancelado' : 'Activo' }}</p>
+            <button
+              v-if="trip.status !== 'cancelled'"
+              type="button"
+              @click="cancelTripAsAdmin(trip)"
+            >Cancelar viaje</button>
+          </article>
+        </div>
+
+        <h3>Reservas</h3>
+        <p v-if="adminBookings.length === 0" :class="$style.emptyState">No hay reservas para mostrar.</p>
+        <div v-else :class="$style.results">
+          <article v-for="booking in adminBookings" :key="booking.id" :class="$style.resultCard">
+            <p><strong>{{ booking.trip_origin }} · {{ booking.travel_date }}</strong></p>
+            <p>{{ booking.passenger_email }} · {{ booking.leg === 'outbound' ? 'Ida' : 'Vuelta' }} · {{ booking.status }}</p>
+            <button
+              v-if="booking.status === 'pending' || booking.status === 'confirmed'"
+              type="button"
+              @click="cancelBookingAsAdmin(booking)"
+            >Cancelar reserva</button>
           </article>
         </div>
       </section>

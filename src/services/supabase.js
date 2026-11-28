@@ -971,6 +971,116 @@ export async function getReliabilityIndicator({ targetUserId }) {
   }
 }
 
+export async function getAdminProfile() {
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (import.meta.env.DEV) return { isAdmin: true }
+    throw new Error('Debes iniciar sesión')
+  }
+  const { data, error } = await supabase.rpc('get_admin_profile').maybeSingle()
+  if (error) throw error
+  return { isAdmin: data?.is_admin === true }
+}
+
+export async function getAdminUsers() {
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (import.meta.env.DEV) return []
+  }
+  const { data, error } = await supabase.rpc('admin_get_users')
+  if (error) throw error
+  return data || []
+}
+
+export async function getAdminTrips() {
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (import.meta.env.DEV) return getLocalDemoTrips()
+  }
+  const { data, error } = await supabase.rpc('admin_get_trips')
+  if (error) throw error
+  return data || []
+}
+
+export async function getAdminBookings() {
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (import.meta.env.DEV) return []
+  }
+  const { data, error } = await supabase.rpc('admin_get_bookings')
+  if (error) throw error
+  return data || []
+}
+
+export async function getAdminStats() {
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (import.meta.env.DEV) {
+      const trips = getLocalDemoTrips()
+      return {
+        users: 0,
+        admins: 1,
+        trips: trips.length,
+        activeTrips: trips.filter((trip) => trip.status !== 'cancelled').length,
+        cancelledTrips: trips.filter((trip) => trip.status === 'cancelled').length,
+        bookings: 0,
+        confirmedBookings: 0,
+        pendingBookings: 0,
+        cancelledBookings: 0,
+      }
+    }
+  }
+  const { data, error } = await supabase.rpc('admin_get_stats')
+  if (error) throw error
+  return data || {}
+}
+
+export async function setAdminUserRole({ userId, isAdmin }) {
+  if (!userId) throw new Error('Selecciona un usuario')
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (import.meta.env.DEV) return
+  }
+  const { error } = await supabase.rpc('admin_set_user_admin', {
+    target_user_id: userId,
+    target_is_admin: isAdmin,
+  })
+  if (error) throw error
+}
+
+export async function cancelAdminTrip(tripId) {
+  if (!tripId) throw new Error('Selecciona un viaje')
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (import.meta.env.DEV) {
+      const trips = getLocalDemoTrips().map((trip) =>
+        trip.id === tripId ? { ...trip, status: 'cancelled' } : trip)
+      localStorage.setItem('blaccent-demo-trips', JSON.stringify(trips))
+      return
+    }
+  }
+  const { error } = await supabase.rpc('admin_cancel_trip', { target_trip_id: tripId })
+  if (error) throw error
+}
+
+export async function cancelAdminBooking(bookingId) {
+  if (!bookingId) throw new Error('Selecciona una reserva')
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (import.meta.env.DEV) return
+  }
+  const { error } = await supabase.rpc('admin_cancel_booking', { target_booking_id: bookingId })
+  if (error) throw error
+}
+
 export async function getDetailedHistory({ includeAdmin = false } = {}) {
   const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
   if (sessionError) throw sessionError

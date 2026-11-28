@@ -27,6 +27,14 @@ import {
   getBookingResults,
   getReliabilityIndicator,
   getDetailedHistory,
+  getAdminProfile,
+  getAdminUsers,
+  getAdminTrips,
+  getAdminBookings,
+  getAdminStats,
+  setAdminUserRole,
+  cancelAdminTrip,
+  cancelAdminBooking,
   getLiveLegSessions,
   subscribeLiveLegSessions,
   startLiveLeg,
@@ -69,6 +77,14 @@ vi.mock('../services/supabase.js', () => ({
   getBookingResults: vi.fn(),
   getReliabilityIndicator: vi.fn(),
   getDetailedHistory: vi.fn(),
+  getAdminProfile: vi.fn(),
+  getAdminUsers: vi.fn(),
+  getAdminTrips: vi.fn(),
+  getAdminBookings: vi.fn(),
+  getAdminStats: vi.fn(),
+  setAdminUserRole: vi.fn(),
+  cancelAdminTrip: vi.fn(),
+  cancelAdminBooking: vi.fn(),
   getLiveLegSessions: vi.fn(),
   subscribeLiveLegSessions: vi.fn(),
   startLiveLeg: vi.fn(),
@@ -112,6 +128,14 @@ beforeEach(() => {
   getBookingResults.mockReset()
   getReliabilityIndicator.mockReset()
   getDetailedHistory.mockReset()
+  getAdminProfile.mockReset()
+  getAdminUsers.mockReset()
+  getAdminTrips.mockReset()
+  getAdminBookings.mockReset()
+  getAdminStats.mockReset()
+  setAdminUserRole.mockReset()
+  cancelAdminTrip.mockReset()
+  cancelAdminBooking.mockReset()
   getLiveLegSessions.mockReset()
   subscribeLiveLegSessions.mockReset()
   startLiveLeg.mockReset()
@@ -141,6 +165,14 @@ beforeEach(() => {
     corrections: [],
     mode: 'owner',
   })
+  getAdminProfile.mockResolvedValue({ isAdmin: false })
+  getAdminUsers.mockResolvedValue([])
+  getAdminTrips.mockResolvedValue([])
+  getAdminBookings.mockResolvedValue([])
+  getAdminStats.mockResolvedValue({})
+  setAdminUserRole.mockResolvedValue(undefined)
+  cancelAdminTrip.mockResolvedValue(undefined)
+  cancelAdminBooking.mockResolvedValue(undefined)
   getLiveLegSessions.mockResolvedValue([])
   subscribeLiveLegSessions.mockReturnValue(() => {})
   startLiveLeg.mockResolvedValue({
@@ -159,6 +191,51 @@ beforeEach(() => {
 })
 
 describe('App', () => {
+  it('muestra el panel de administración solo para administradores autorizados', async () => {
+    checkSupabaseConnection.mockResolvedValue(undefined)
+    getAdminProfile.mockResolvedValue({ isAdmin: true })
+    getAdminUsers.mockResolvedValue([
+      { id: 'user-1', email: 'empleado@accenture.com', is_admin: false },
+    ])
+    getAdminTrips.mockResolvedValue([
+      {
+        id: 'trip-1',
+        origin: 'Alicante',
+        destination: 'Panoramis',
+        travel_date: '2026-11-28',
+        departure_time: '08:00',
+        status: 'active',
+      },
+    ])
+    getAdminBookings.mockResolvedValue([
+      {
+        id: 'booking-1',
+        trip_origin: 'Alicante',
+        travel_date: '2026-11-28',
+        passenger_email: 'pasajero@accenture.com',
+        leg: 'outbound',
+        status: 'confirmed',
+      },
+    ])
+    getAdminStats.mockResolvedValue({
+      users: 1,
+      admins: 1,
+      trips: 1,
+      activeTrips: 1,
+      bookings: 1,
+      confirmedBookings: 1,
+    })
+
+    const wrapper = mount(App)
+    await flushPromises()
+    await wrapper.get('#admin-tab').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('#admin-panel').text()).toContain('Estadísticas de uso')
+    expect(wrapper.get('#admin-panel').text()).toContain('empleado@accenture.com')
+    expect(wrapper.get('#admin-panel').text()).toContain('Alicante')
+  })
+
   it('muestra "Conectado con Supabase" cuando la comprobación tiene éxito', async () => {
     checkSupabaseConnection.mockResolvedValue(undefined)
 
