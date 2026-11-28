@@ -126,6 +126,11 @@ const respondingBookingId = ref(null)
 const routeResult = ref(null)
 const loadingPublishedTrips = ref(false)
 const activeTab = ref('search')
+const installPromptEvent = ref(null)
+const installAvailable = ref(false)
+const installMessage = ref('')
+const isStandalone = ref(false)
+const showIosInstallHint = ref(false)
 const publishedPage = ref(1)
 const publishedPageSize = 5
 const publishedPageCount = computed(() =>
@@ -253,7 +258,37 @@ function onOriginInput() {
   favoriteDraftOpen.value = false
 }
 
+function handleInstallPrompt(event) {
+  event.preventDefault()
+  installPromptEvent.value = event
+  installAvailable.value = true
+  installMessage.value = ''
+}
+
+function handleAppInstalled() {
+  installPromptEvent.value = null
+  installAvailable.value = false
+  isStandalone.value = true
+  installMessage.value = 'Blaccent se ha instalado.'
+}
+
+async function installPwa() {
+  if (!installPromptEvent.value) return
+  installPromptEvent.value.prompt()
+  await installPromptEvent.value.userChoice
+  installPromptEvent.value = null
+  installAvailable.value = false
+}
+
 onMounted(async () => {
+  isStandalone.value = (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches)
+    || window.navigator.standalone === true
+  const userAgent = window.navigator.userAgent || ''
+  showIosInstallHint.value = /iphone|ipad|ipod/i.test(userAgent)
+    && !isStandalone.value
+  window.addEventListener('beforeinstallprompt', handleInstallPrompt)
+  window.addEventListener('appinstalled', handleAppInstalled)
+
   try {
     await checkSupabaseConnection()
     status.value = 'ok'
@@ -1100,6 +1135,8 @@ function openPublishedTrips() {
 }
 
 onBeforeUnmount(() => {
+  window.removeEventListener('beforeinstallprompt', handleInstallPrompt)
+  window.removeEventListener('appinstalled', handleAppInstalled)
   stopLiveLocationWatch()
   if (liveLocationSubscription) liveLocationSubscription()
   liveLocationSubscription = null
@@ -1112,6 +1149,17 @@ onBeforeUnmount(() => {
   <main :class="$style.page">
     <h1 :class="$style.title">Blaccent</h1>
     <p :class="$style.subtitle">Comparte coche hasta Panoramis</p>
+    <aside v-if="!isStandalone" :class="$style.installBanner" aria-label="Instalar Blaccent">
+      <span>Instala Blaccent para abrirla desde tu móvil.</span>
+      <button v-if="installAvailable" type="button" @click="installPwa">Instalar app</button>
+      <small v-else-if="showIosInstallHint">
+        En Safari, pulsa Compartir y «Añadir a la pantalla de inicio».
+      </small>
+      <small v-else>
+        Usa «Añadir a pantalla de inicio» o «Instalar aplicación» en el menú del navegador.
+      </small>
+      <p v-if="installMessage" role="status">{{ installMessage }}</p>
+    </aside>
     <p :class="[$style.status, $style[status]]" role="status">
       <template v-if="status === 'checking'">Comprobando conexión…</template>
       <template v-else-if="status === 'ok'">Conectado con Supabase</template>
@@ -2036,6 +2084,28 @@ onBeforeUnmount(() => {
 
 .subtitle {
   margin: var(--space-sm) 0 var(--space-lg);
+  color: var(--color-muted);
+}
+
+.installBanner {
+  margin: 0 0 var(--space-lg);
+  padding: var(--space-sm);
+  border: 1px solid #cbdcf0;
+  border-radius: 0.75rem;
+  background: #eef5fc;
+  display: grid;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.installBanner button {
+  justify-self: center;
+  min-width: min(220px, 100%);
+}
+
+.installBanner small,
+.installBanner p {
+  margin: 0;
   color: var(--color-muted);
 }
 
