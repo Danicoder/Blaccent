@@ -180,6 +180,235 @@ export async function searchTrips({ origin, travelDate }) {
   return data
 }
 
+const demoEstimateAcceptancesKey = 'blaccent-demo-estimate-acceptances'
+
+function getDemoEstimateAcceptances() {
+  const acceptances = JSON.parse(localStorage.getItem(demoEstimateAcceptancesKey) || '[]')
+  if (!Array.isArray(acceptances)) {
+    throw new Error('Las aceptaciones locales tienen un formato invalido')
+  }
+  return acceptances
+}
+
+function saveDemoEstimateAcceptances(acceptances) {
+  localStorage.setItem(demoEstimateAcceptancesKey, JSON.stringify(acceptances))
+  return acceptances
+}
+
+async function getEstimateAcceptanceSession() {
+  const { data, error } = await supabase.auth.getSession()
+  if (error) throw error
+  if (data.session) return data.session
+  if (import.meta.env.DEV) return null
+  throw new Error('Debes iniciar sesion para aceptar las estimaciones')
+}
+
+export async function acceptEstimate({ tripId, leg, snapshot }) {
+  if (!tripId) throw new Error('Selecciona un viaje')
+  if (!['outbound', 'return', 'both'].includes(leg)) {
+    throw new Error('Selecciona un tramo valido')
+  }
+  if (!snapshot || !Number.isInteger(snapshot.fareCents)
+    || !Number.isInteger(snapshot.parkingCents)
+    || !Number.isInteger(snapshot.totalCents)) {
+    throw new Error('Las estimaciones no estan disponibles')
+  }
+
+  const session = await getEstimateAcceptanceSession()
+  if (!session) {
+    const acceptances = getDemoEstimateAcceptances()
+      .filter((acceptance) => !(acceptance.tripId === tripId && acceptance.leg === leg))
+    const acceptance = {
+      tripId,
+      leg,
+      status: 'accepted',
+      snapshot,
+      accepted_at: new Date().toISOString(),
+      withdrawn_at: null,
+    }
+    saveDemoEstimateAcceptances([...acceptances, acceptance])
+    return acceptance
+  }
+
+  const { data, error } = await supabase
+    .from('estimate_acceptances')
+    .upsert({
+      trip_id: tripId,
+      leg,
+      status: 'accepted',
+      snapshot,
+      accepted_at: new Date().toISOString(),
+      withdrawn_at: null,
+    }, { onConflict: 'passenger_id,trip_id,leg' })
+    .select()
+    .single()
+  if (error) throw error
+  return data
+}
+
+export async function withdrawEstimate({ tripId, leg }) {
+  if (!tripId) throw new Error('Selecciona un viaje')
+  if (!['outbound', 'return', 'both'].includes(leg)) {
+    throw new Error('Selecciona un tramo valido')
+  }
+
+  const session = await getEstimateAcceptanceSession()
+  if (!session) {
+    const acceptances = getDemoEstimateAcceptances()
+      .filter((acceptance) => !(acceptance.tripId === tripId && acceptance.leg === leg))
+    saveDemoEstimateAcceptances(acceptances)
+    return null
+  }
+
+  const { data, error } = await supabase
+    .from('estimate_acceptances')
+    .update({
+      status: 'withdrawn',
+      withdrawn_at: new Date().toISOString(),
+    })
+    .eq('trip_id', tripId)
+    .eq('leg', leg)
+    .eq('passenger_id', session.user.id)
+    .select()
+    .maybeSingle()
+  if (error) throw error
+  return data
+}
+
+const demoBookingsKey = 'blaccent-demo-bookings'
+
+function getDemoBookings() {
+  const bookings = JSON.parse(localStorage.getItem(demoBookingsKey) || '[]')
+  if (!Array.isArray(bookings)) {
+    throw new Error('Las solicitudes locales tienen un formato invalido')
+  }
+  return bookings
+}
+
+function saveDemoBookings(bookings) {
+  localStorage.setItem(demoBookingsKey, JSON.stringify(bookings))
+  return bookings
+}
+
+export async function requestTripSeat({ tripId, leg, snapshot }) {
+  if (!tripId) throw new Error('Selecciona un viaje')
+  if (!['outbound', 'return', 'both'].includes(leg)) {
+    throw new Error('Selecciona un tramo valido')
+  }
+  if (!snapshot) throw new Error('Debes aceptar las estimaciones antes de solicitar plaza')
+
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  const legs = leg === 'both' ? ['outbound', 'return'] : [leg]
+
+  if (!sessionData.session) {
+    if (!import.meta.env.DEV) throw new Error('Debes iniciar sesion para solicitar plaza')
+    const bookings = getDemoBookings()
+    const created = legs.map((bookingLeg) => {
+      const existing = bookings.find((booking) =>
+        booking.tripId === tripId
+        && booking.passengerId === 'demo-passenger'
+        && booking.leg === bookingLeg)
+      if (existing) return existing
+      return {
+        id: `demo-booking-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        tripId,
+        passengerId: 'demo-passenger',
+        leg: bookingLeg,
+        status: 'pending',
+        estimate_snapshot: snapshot,
+        created_at: new Date().toISOString(),
+        decided_at: null,
+      }
+    })
+    const next = [...bookings]
+    created.forEach((booking) => {
+      if (!next.some((item) => item.id === booking.id)) next.push(booking)
+    })
+    saveDemoBookings(next)
+    return created
+  }
+
+  const created = []
+  for (const bookingLeg of legs) {
+    const { data, error } = await supabase
+      .from('bookings')
+      .upsert({
+        trip_id: tripId,
+        leg: bookingLeg,
+        status: 'pending',
+        estimate_snapshot: snapshot,
+      }, { onConflict: 'trip_id,passenger_id,leg' })
+      .select()
+      .single()
+    if (error) throw error
+    created.push(data)
+  }
+  return created
+}
+
+export async function getBookingRequests() {
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (!import.meta.env.DEV) throw new Error('Debes iniciar sesion')
+    return getDemoBookings()
+  }
+
+  const { data: trips, error: tripsError } = await supabase
+    .from('trips')
+    .select('id, origin, destination, travel_date, departure_time, return_time, mode, outbound_seats, return_seats')
+    .eq('driver_id', sessionData.session.user.id)
+  if (tripsError) throw tripsError
+  if (!trips.length) return []
+
+  const tripIds = trips.map((trip) => trip.id)
+  const { data, error } = await supabase
+    .from('bookings')
+    .select('id, trip_id, passenger_id, leg, status, estimate_snapshot, created_at, decided_at')
+    .in('trip_id', tripIds)
+    .order('created_at', { ascending: true })
+  if (error) throw error
+
+  const tripsById = new Map(trips.map((trip) => [trip.id, trip]))
+  return data.map((booking) => ({
+    ...booking,
+    trip: tripsById.get(booking.trip_id) ?? null,
+  }))
+}
+
+export async function respondToBooking({ bookingId, status }) {
+  if (!bookingId) throw new Error('Selecciona una solicitud')
+  if (!['confirmed', 'rejected'].includes(status)) {
+    throw new Error('Selecciona confirmar o rechazar')
+  }
+
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (!import.meta.env.DEV) throw new Error('Debes iniciar sesion')
+    const bookings = getDemoBookings()
+    const updated = bookings.map((booking) =>
+      booking.id === bookingId
+        ? { ...booking, status, decided_at: new Date().toISOString() }
+        : booking)
+    saveDemoBookings(updated)
+    return updated.find((booking) => booking.id === bookingId) ?? null
+  }
+
+  const { data, error } = await supabase
+    .from('bookings')
+    .update({
+      status,
+      decided_at: new Date().toISOString(),
+    })
+    .eq('id', bookingId)
+    .select()
+    .single()
+  if (error) throw error
+  return data
+}
+
 // Comprueba que el proyecto responde y acepta la clave pública, sin depender de ninguna tabla.
 export async function checkSupabaseConnection() {
   const response = await fetch(`${supabaseUrl}/auth/v1/settings`, {

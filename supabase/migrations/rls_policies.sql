@@ -50,7 +50,7 @@ as $$
 begin
   if lower(coalesce(split_part(new.email, '@', 2), '')) <> 'accenture.com' then
     raise exception 'Solo se permiten correos @accenture.com';
-  end;
+  end if;
   return new;
 end;
 $$;
@@ -99,3 +99,141 @@ create policy "origin_favorites_owner_delete"
 
 revoke all on public.origin_favorites from anon;
 grant select, insert, update, delete on public.origin_favorites to authenticated;
+
+create table if not exists public.estimate_acceptances (
+  id uuid primary key default gen_random_uuid(),
+  passenger_id uuid not null references auth.users(id) on delete cascade default auth.uid(),
+  trip_id uuid not null references public.trips(id) on delete cascade,
+  leg text not null check (leg in ('outbound', 'return', 'both')),
+  status text not null check (status in ('accepted', 'withdrawn')),
+  snapshot jsonb not null,
+  accepted_at timestamptz not null default now(),
+  withdrawn_at timestamptz,
+  unique (passenger_id, trip_id, leg)
+);
+
+alter table public.estimate_acceptances enable row level security;
+
+drop policy if exists "estimate_acceptances_owner_select" on public.estimate_acceptances;
+create policy "estimate_acceptances_owner_select"
+  on public.estimate_acceptances for select
+  to authenticated
+  using (passenger_id = auth.uid());
+
+drop policy if exists "estimate_acceptances_owner_insert" on public.estimate_acceptances;
+create policy "estimate_acceptances_owner_insert"
+  on public.estimate_acceptances for insert
+  to authenticated
+  with check (passenger_id = auth.uid());
+
+drop policy if exists "estimate_acceptances_owner_update" on public.estimate_acceptances;
+create policy "estimate_acceptances_owner_update"
+  on public.estimate_acceptances for update
+  to authenticated
+  using (passenger_id = auth.uid())
+  with check (passenger_id = auth.uid());
+
+revoke all on public.estimate_acceptances from anon;
+grant select, insert, update on public.estimate_acceptances to authenticated;
+
+create table if not exists public.bookings (
+  id uuid primary key default gen_random_uuid(),
+  trip_id uuid not null references public.trips(id) on delete cascade,
+  passenger_id uuid not null references auth.users(id) on delete cascade default auth.uid(),
+  leg text not null check (leg in ('outbound', 'return')),
+  status text not null default 'pending' check (status in ('pending', 'confirmed', 'rejected', 'withdrawn')),
+  estimate_snapshot jsonb not null,
+  created_at timestamptz not null default now(),
+  decided_at timestamptz,
+  unique (trip_id, passenger_id, leg)
+);
+
+alter table public.bookings enable row level security;
+
+drop policy if exists "bookings_passenger_insert" on public.bookings;
+create policy "bookings_passenger_insert"
+  on public.bookings for insert
+  to authenticated
+  with check (passenger_id = auth.uid());
+
+drop policy if exists "bookings_owner_or_driver_select" on public.bookings;
+create policy "bookings_owner_or_driver_select"
+  on public.bookings for select
+  to authenticated
+  using (
+    passenger_id = auth.uid()
+    or exists (
+      select 1 from public.trips
+      where public.trips.id = trip_id
+        and public.trips.driver_id = auth.uid()
+    )
+  );
+
+drop policy if exists "bookings_passenger_update" on public.bookings;
+create policy "bookings_passenger_update"
+  on public.bookings for update
+  to authenticated
+  using (passenger_id = auth.uid())
+  with check (passenger_id = auth.uid());
+
+drop policy if exists "bookings_driver_update" on public.bookings;
+create policy "bookings_driver_update"
+  on public.bookings for update
+  to authenticated
+  using (
+    exists (
+      select 1 from public.trips
+      where public.trips.id = trip_id
+        and public.trips.driver_id = auth.uid()
+    )
+  )
+  with check (
+    exists (
+      select 1 from public.trips
+      where public.trips.id = trip_id
+        and public.trips.driver_id = auth.uid()
+    )
+  );
+
+create or replace function public.check_booking_capacity()
+returns trigger
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  confirmed_count integer;
+  available_seats integer;
+begin
+  if new.status = 'confirmed' then
+    select case
+      when new.leg = 'outbound' then outbound_seats
+      else return_seats
+    end
+    into available_seats
+    from public.trips
+    where id = new.trip_id;
+
+    select count(*)
+    into confirmed_count
+    from public.bookings
+    where trip_id = new.trip_id
+      and leg = new.leg
+      and status = 'confirmed'
+      and id <> coalesce(new.id, '00000000-0000-0000-0000-000000000000');
+
+    if confirmed_count >= available_seats then
+      raise exception 'No quedan plazas disponibles para este tramo';
+    end if;
+  end;
+  return new;
+end;
+$$;
+
+drop trigger if exists bookings_check_capacity on public.bookings;
+create trigger bookings_check_capacity
+  before insert or update of status on public.bookings
+  for each row execute function public.check_booking_capacity();
+
+revoke all on public.bookings from anon;
+grant select, insert, update on public.bookings to authenticated;

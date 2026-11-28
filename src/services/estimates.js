@@ -14,14 +14,51 @@ export function parkingCentsForLeg(parking) {
 }
 
 export function estimateForLeg(trip, leg) {
-  const distanceKm = leg === 'outbound'
-    ? trip.outbound_distance_km ?? trip.distance_km
-    : trip.return_distance_km ?? trip.distance_km
+  const outboundDistance = trip.outbound_distance_km ?? trip.distance_km
+  const returnDistance = trip.return_distance_km ?? trip.distance_km
+  const outboundDistanceKm = Number(outboundDistance)
+  const returnDistanceKm = Number(returnDistance)
+  const isBoth = leg === 'both'
 
-  const hasDistance = Number.isFinite(Number(distanceKm))
+  const hasOutboundDistance = Number.isFinite(outboundDistanceKm)
+  const hasReturnDistance = Number.isFinite(returnDistanceKm)
+  const hasDistance = isBoth
+    ? hasOutboundDistance && hasReturnDistance
+    : leg === 'outbound'
+      ? hasOutboundDistance
+      : hasReturnDistance
+
+  let fareCents = null
+  if (hasDistance) {
+    fareCents = isBoth
+      ? (fareCentsForDistance(outboundDistanceKm) + fareCentsForDistance(returnDistanceKm))
+      : fareCentsForDistance(leg === 'outbound'
+        ? outboundDistanceKm
+        : returnDistanceKm)
+  }
+
+  const participationCount = isBoth ? 2 : 1
+  const vehicleParkingCents = isBoth
+    ? parkingCentsForLeg(trip.parking) * 2
+    : parkingCentsForLeg(trip.parking)
+  const parkingPerParticipationCents = participationCount > 0
+    ? vehicleParkingCents / participationCount
+    : 0
+
+  const passengerParkingCents = isBoth
+    ? parkingPerParticipationCents * participationCount
+    : parkingPerParticipationCents
+
   return {
-    distanceKm: hasDistance ? Number(distanceKm) : null,
-    fareCents: hasDistance ? fareCentsForDistance(Number(distanceKm)) : null,
-    parkingCents: parkingCentsForLeg(trip.parking),
+    distanceKm: isBoth
+      ? (hasDistance ? outboundDistanceKm + returnDistanceKm : null)
+      : (hasDistance
+        ? (leg === 'outbound' ? outboundDistanceKm : returnDistanceKm)
+        : null),
+    fareCents: hasDistance ? fareCents : null,
+    parkingCents: passengerParkingCents,
+    vehicleParkingCents,
+    participationCount,
+    parkingPerParticipationCents,
   }
 }

@@ -12,6 +12,11 @@ import {
   renameOriginFavorite,
   deleteOriginFavorite,
   searchTrips,
+  acceptEstimate,
+  withdrawEstimate,
+  requestTripSeat,
+  getBookingRequests,
+  respondToBooking,
 } from '../services/supabase.js'
 import { getRouteDistances } from '../services/routing.js'
 import { reverseGeocodeOrigin, searchOriginResults } from '../services/geocoding.js'
@@ -34,6 +39,11 @@ vi.mock('../services/supabase.js', () => ({
   renameOriginFavorite: vi.fn(),
   deleteOriginFavorite: vi.fn(),
   searchTrips: vi.fn(),
+  acceptEstimate: vi.fn(),
+  withdrawEstimate: vi.fn(),
+  requestTripSeat: vi.fn(),
+  getBookingRequests: vi.fn(),
+  respondToBooking: vi.fn(),
   signInWithOtp: vi.fn(),
   signOut: vi.fn(),
   supabase: { auth: { onAuthStateChange: vi.fn() } },
@@ -57,6 +67,16 @@ vi.mock('../services/geocoding.js', () => ({
 beforeEach(() => {
   getRouteDistances.mockClear()
   publishTrip.mockClear()
+  acceptEstimate.mockReset()
+  withdrawEstimate.mockReset()
+  requestTripSeat.mockReset()
+  getBookingRequests.mockReset()
+  respondToBooking.mockReset()
+  acceptEstimate.mockResolvedValue({ status: 'accepted' })
+  withdrawEstimate.mockResolvedValue(null)
+  requestTripSeat.mockResolvedValue([])
+  getBookingRequests.mockResolvedValue([])
+  respondToBooking.mockResolvedValue({ status: 'confirmed' })
   getOriginFavorites.mockResolvedValue([])
   reverseGeocodeOrigin.mockResolvedValue('Calle Mayor 10, Alicante')
   searchOriginResults.mockResolvedValue([
@@ -242,6 +262,42 @@ describe('App', () => {
     expect(wrapper.text()).toContain('Página 2 de 2')
   })
 
+  it('permite al conductor confirmar o rechazar una solicitud por tramo', async () => {
+    checkSupabaseConnection.mockResolvedValue(undefined)
+    getBookingRequests.mockResolvedValue([
+      {
+        id: 'booking-1',
+        trip_id: 'trip-5',
+        passenger_id: 'passenger-1',
+        leg: 'outbound',
+        status: 'pending',
+        trip: {
+          id: 'trip-5',
+          origin: 'San Vicente',
+          destination: 'Panoramis',
+          travel_date: '2026-11-30',
+        },
+      },
+    ])
+
+    const wrapper = mount(App)
+    await flushPromises()
+    await wrapper.get('#requests-tab').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('San Vicente → Panoramis')
+    expect(wrapper.text()).toContain('Ida')
+    const confirmButton = wrapper.findAll('button')
+      .find((button) => button.text() === 'Confirmar plaza')
+    await confirmButton.trigger('click')
+    await flushPromises()
+
+    expect(respondToBooking).toHaveBeenCalledWith({
+      bookingId: 'booking-1',
+      status: 'confirmed',
+    })
+  })
+
   it('muestra estimaciones informativas y permite retirar por rechazo del parking', async () => {
     checkSupabaseConnection.mockResolvedValue(undefined)
     getCurrentSession.mockResolvedValue({ user: { email: 'empleado@accenture.com' } })
@@ -275,6 +331,50 @@ describe('App', () => {
     await withdrawButton.trigger('click')
 
     expect(wrapper.text()).toContain('Solicitud retirada')
+  })
+
+  it('requiere aceptación expresa y guarda una instantánea informativa', async () => {
+    checkSupabaseConnection.mockResolvedValue(undefined)
+    getCurrentSession.mockResolvedValue({ user: { email: 'empleado@accenture.com' } })
+    getPublishedTrips.mockResolvedValue([
+      {
+        id: 'trip-free',
+        origin: 'San Vicente',
+        destination: 'Panoramis',
+        travel_date: '2026-11-23',
+        departure_time: '08:00',
+        mode: 'outbound',
+        outbound_seats: 3,
+        return_seats: 0,
+        parking: 'panoramis',
+        outbound_distance_km: 15,
+      },
+    ])
+
+    const wrapper = mount(App)
+    await flushPromises()
+    await wrapper.get('button[aria-pressed="false"]').trigger('click')
+
+    expect(wrapper.text()).toContain('Participaciones aplicables')
+    expect(wrapper.text()).toContain('Aportación orientativa de parking')
+
+    const acceptCheckbox = wrapper.findAll('input[type="checkbox"]')[1]
+    await acceptCheckbox.setValue(true)
+    const acceptButton = wrapper.findAll('button')
+      .find((button) => button.text() === 'Aceptar estimaciones')
+    await acceptButton.trigger('click')
+
+    expect(acceptEstimate).toHaveBeenCalledWith(expect.objectContaining({
+      tripId: 'trip-free',
+      leg: 'outbound',
+      snapshot: expect.objectContaining({
+        fareCents: 200,
+        parkingCents: 200,
+        totalCents: 400,
+        participationCount: 1,
+      }),
+    }))
+    expect(wrapper.text()).toContain('instantánea informativa')
   })
 
   it('confirma el viaje publicado y deja listo el formulario para otro', async () => {

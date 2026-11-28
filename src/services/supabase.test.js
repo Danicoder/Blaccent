@@ -2,6 +2,11 @@ import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import {
   checkSupabaseConnection,
   deleteOriginFavorite,
+  acceptEstimate,
+  withdrawEstimate,
+  requestTripSeat,
+  getBookingRequests,
+  respondToBooking,
   getOriginFavorites,
   getPublishedTrips,
   isAllowedAccentureEmail,
@@ -90,6 +95,72 @@ describe('viajes locales sin autenticacion', () => {
       .resolves.toEqual([newTrip])
     await expect(searchTrips({ origin: 'Alicante', travelDate: '2026-11-28' }))
       .resolves.toEqual([])
+  })
+
+  it('guarda y retira una instantánea local de estimaciones', async () => {
+    vi.stubEnv('DEV', true)
+    const snapshot = {
+      tripId: 'demo-trip',
+      leg: 'outbound',
+      parkingAccepted: true,
+      parkingOption: 'panoramis',
+      fareCents: 200,
+      vehicleParkingCents: 200,
+      parkingCents: 200,
+      participationCount: 1,
+      parkingPerParticipationCents: 200,
+      totalCents: 400,
+    }
+
+    await expect(acceptEstimate({
+      tripId: 'demo-trip',
+      leg: 'outbound',
+      snapshot,
+    })).resolves.toEqual(expect.objectContaining({
+      status: 'accepted',
+      snapshot,
+    }))
+
+    await expect(withdrawEstimate({
+      tripId: 'demo-trip',
+      leg: 'outbound',
+    })).resolves.toBeNull()
+
+    expect(localTrips.get('blaccent-demo-estimate-acceptances')).toBe('[]')
+  })
+
+  it('crea solicitudes por tramo y permite confirmar o rechazar', async () => {
+    vi.stubEnv('DEV', true)
+    const snapshot = {
+      tripId: 'demo-trip',
+      leg: 'both',
+      fareCents: 600,
+      parkingCents: 400,
+      totalCents: 1000,
+      participationCount: 2,
+      parkingPerParticipationCents: 200,
+    }
+
+    await expect(requestTripSeat({
+      tripId: 'demo-trip',
+      leg: 'both',
+      snapshot,
+    })).resolves.toHaveLength(2)
+
+    const requests = await getBookingRequests()
+    expect(requests.map((request) => request.leg).sort()).toEqual(['outbound', 'return'])
+
+    const responded = await respondToBooking({
+      bookingId: requests[0].id,
+      status: 'confirmed',
+    })
+    expect(responded.status).toBe('confirmed')
+
+    const rejected = await respondToBooking({
+      bookingId: requests[1].id,
+      status: 'rejected',
+    })
+    expect(rejected.status).toBe('rejected')
   })
 
   it('permite gestionar favoritos de origen en el modo demo local', async () => {

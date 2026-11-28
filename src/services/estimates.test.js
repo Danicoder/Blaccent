@@ -29,7 +29,27 @@ describe('estimaciones informativas', () => {
       distanceKm: 15,
       fareCents: 200,
       parkingCents: 200,
+      vehicleParkingCents: 200,
+      participationCount: 1,
+      parkingPerParticipationCents: 200,
     })
     expect(estimateForLeg(trip, 'return').fareCents).toBe(400)
+  })
+
+  it('desglosa las dos participaciones de ida y vuelta', () => {
+    const trip = {
+      parking: 'panoramis',
+      outbound_distance_km: 15,
+      return_distance_km: 42,
+    }
+
+    expect(estimateForLeg(trip, 'both')).toEqual({
+      distanceKm: 57,
+      fareCents: 600,
+      parkingCents: 400,
+      vehicleParkingCents: 400,
+      participationCount: 2,
+      parkingPerParticipationCents: 200,
+    })
   })
 })

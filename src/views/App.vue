@@ -10,6 +10,11 @@ import {
   renameOriginFavorite,
   deleteOriginFavorite,
   searchTrips,
+  acceptEstimate,
+  withdrawEstimate as withdrawEstimateAcceptance,
+  requestTripSeat,
+  getBookingRequests,
+  respondToBooking,
   signOut,
   supabase,
 } from '../services/supabase.js'
@@ -53,6 +58,13 @@ const selectedTrip = ref(null)
 const selectedLeg = ref('outbound')
 const acceptParking = ref(true)
 const estimateMessage = ref('')
+const acceptEstimateTerms = ref(false)
+const estimateAcceptanceSnapshot = ref(null)
+const bookingRequests = ref([])
+const bookingRequestsMessage = ref('')
+const bookingMessage = ref('')
+const loadingBookingRequests = ref(false)
+const respondingBookingId = ref(null)
 const routeResult = ref(null)
 const loadingPublishedTrips = ref(false)
 const activeTab = ref('search')
@@ -94,6 +106,18 @@ watch(() => form.value.mode, () => {
   clearFieldError('departureTime')
   clearFieldError('returnTime')
   clearFieldError('route')
+})
+
+watch(selectedLeg, () => {
+  acceptEstimateTerms.value = false
+  estimateAcceptanceSnapshot.value = null
+  estimateMessage.value = ''
+})
+
+watch(acceptParking, () => {
+  acceptEstimateTerms.value = false
+  estimateAcceptanceSnapshot.value = null
+  estimateMessage.value = ''
 })
 
 function clearFieldError(field) {
@@ -521,12 +545,121 @@ function selectTrip(trip) {
   selectedTrip.value = trip
   selectedLeg.value = trip.mode === 'inbound' ? 'return' : 'outbound'
   acceptParking.value = trip.parking === 'panoramis'
+  acceptEstimateTerms.value = false
+  estimateAcceptanceSnapshot.value = null
   estimateMessage.value = ''
 }
 
-function withdrawEstimate() {
-  estimateMessage.value = 'Solicitud retirada. Las estimaciones no se aplicaron ni se convirtieron en deuda.'
-  acceptParking.value = false
+async function acceptCurrentEstimate() {
+  if (!selectedTrip.value) return
+  const currentEstimate = estimate(selectedTrip.value, selectedLeg.value)
+  if (currentEstimate.fareCents === null) {
+    estimateMessage.value = 'No puedes aceptar una estimación sin distancia calculada.'
+    return
+  }
+  if (!acceptEstimateTerms.value) {
+    estimateMessage.value = 'Acepta expresamente las estimaciones informativas antes de continuar.'
+    return
+  }
+  if (selectedTrip.value.parking === 'panoramis' && !acceptParking.value) {
+    estimateMessage.value = 'Acepta el parking o retira la solicitud.'
+    return
+  }
+
+  const snapshot = {
+    tripId: selectedTrip.value.id,
+    leg: selectedLeg.value,
+    parkingAccepted: selectedTrip.value.parking === 'panoramis' ? acceptParking.value : true,
+    parkingOption: selectedTrip.value.parking,
+    fareCents: currentEstimate.fareCents,
+    vehicleParkingCents: currentEstimate.vehicleParkingCents,
+    parkingCents: selectedTrip.value.parking === 'panoramis' && acceptParking.value
+      ? currentEstimate.parkingCents
+      : 0,
+    participationCount: currentEstimate.participationCount,
+    parkingPerParticipationCents: currentEstimate.parkingPerParticipationCents,
+    totalCents: currentEstimate.fareCents
+      + (selectedTrip.value.parking === 'panoramis' && acceptParking.value
+        ? currentEstimate.parkingCents
+        : 0),
+  }
+
+  try {
+    await acceptEstimate({
+      tripId: snapshot.tripId,
+      leg: snapshot.leg,
+      snapshot,
+    })
+    estimateAcceptanceSnapshot.value = snapshot
+    estimateMessage.value = 'Estimaciones aceptadas y guardadas como instantánea informativa.'
+  } catch (error) {
+    estimateMessage.value = `No se pudieron guardar las estimaciones aceptadas: ${error.message}`
+  }
+}
+
+async function withdrawEstimate() {
+  if (!selectedTrip.value) return
+  try {
+    await withdrawEstimateAcceptance({
+      tripId: selectedTrip.value.id,
+      leg: selectedLeg.value,
+    })
+    acceptParking.value = false
+    acceptEstimateTerms.value = false
+    estimateAcceptanceSnapshot.value = null
+    estimateMessage.value = 'Solicitud retirada. Las estimaciones no se aplicaron ni se convirtieron en deuda.'
+  } catch (error) {
+    estimateMessage.value = `No se pudo retirar la solicitud: ${error.message}`
+  }
+}
+
+async function loadBookingRequests() {
+  loadingBookingRequests.value = true
+  bookingRequestsMessage.value = ''
+  try {
+    bookingRequests.value = await getBookingRequests()
+  } catch (error) {
+    bookingRequestsMessage.value = error.message
+  } finally {
+    loadingBookingRequests.value = false
+  }
+}
+
+async function openBookingRequests() {
+  activeTab.value = 'requests'
+  await loadBookingRequests()
+}
+
+async function requestSelectedSeat() {
+  if (!selectedTrip.value || !estimateAcceptanceSnapshot.value) {
+    bookingMessage.value = 'Acepta primero las estimaciones informativas.'
+    return
+  }
+  try {
+    await requestTripSeat({
+      tripId: selectedTrip.value.id,
+      leg: selectedLeg.value,
+      snapshot: estimateAcceptanceSnapshot.value,
+    })
+    bookingMessage.value = 'Solicitud enviada. El conductor debe aceptar o rechazar cada tramo.'
+  } catch (error) {
+    bookingMessage.value = error.message
+  }
+}
+
+async function decideBooking(booking, status) {
+  respondingBookingId.value = booking.id
+  try {
+    await respondToBooking({ bookingId: booking.id, status })
+    bookingRequests.value = bookingRequests.value.map((item) =>
+      item.id === booking.id
+        ? { ...item, status, decided_at: new Date().toISOString() }
+        : item)
+  } catch (error) {
+    bookingRequestsMessage.value = error.message
+  } finally {
+    respondingBookingId.value = null
+  }
 }
 
 function openPublishedTrips() {
@@ -600,6 +733,17 @@ function openPublishedTrips() {
           @click="openPublishTab"
         >
           Publicar viaje
+        </button>
+        <button
+          id="requests-tab"
+          type="button"
+          role="tab"
+          aria-controls="requests-panel"
+          :aria-selected="activeTab === 'requests'"
+          :class="[$style.tab, activeTab === 'requests' && $style.activeTab]"
+          @click="openBookingRequests"
+        >
+          Solicitudes
         </button>
       </div>
 
@@ -716,13 +860,26 @@ function openPublishedTrips() {
                 <input v-model="selectedLeg" type="radio" value="return" />
                 Vuelta
               </label>
+              <label>
+                <input v-model="selectedLeg" type="radio" value="both" />
+                Ida y vuelta
+              </label>
             </fieldset>
             <template v-if="estimate(selectedTrip, selectedLeg).fareCents !== null">
               <div :class="$style.estimateBox" aria-label="Estimación informativa">
                 <h4>Estimaciones informativas</h4>
                 <p>Desplazamiento: <strong>{{ euros(estimate(selectedTrip, selectedLeg).fareCents) }}</strong></p>
                 <p v-if="selectedTrip.parking === 'panoramis'">
-                  Parking: <strong>{{ euros(estimate(selectedTrip, selectedLeg).parkingCents) }}</strong>
+                  Parking del vehículo:
+                  <strong>{{ euros(estimate(selectedTrip, selectedLeg).vehicleParkingCents) }}</strong>
+                </p>
+                <p v-if="selectedTrip.parking === 'panoramis'">
+                  Participaciones aplicables:
+                  <strong>{{ estimate(selectedTrip, selectedLeg).participationCount }}</strong>
+                </p>
+                <p v-if="selectedTrip.parking === 'panoramis'">
+                  Aportación orientativa de parking:
+                  <strong>{{ euros(estimate(selectedTrip, selectedLeg).parkingCents) }}</strong>
                 </p>
                 <p>
                   Total orientativo:
@@ -753,6 +910,37 @@ function openPublishedTrips() {
                 Retirar solicitud
               </button>
             </template>
+            <template v-if="estimate(selectedTrip, selectedLeg).fareCents !== null">
+              <label :class="$style.acceptParking">
+                <input
+                  v-model="acceptEstimateTerms"
+                  type="checkbox"
+                  :disabled="selectedTrip.parking === 'panoramis' && !acceptParking"
+                />
+                Acepto expresamente estas estimaciones informativas
+              </label>
+              <button
+                type="button"
+                :disabled="!acceptEstimateTerms"
+                @click="acceptCurrentEstimate"
+              >
+                Aceptar estimaciones
+              </button>
+            </template>
+            <p v-if="estimateAcceptanceSnapshot" :class="$style.acceptanceBox">
+              Condiciones guardadas: {{ euros(estimateAcceptanceSnapshot.totalCents) }} en total,
+              {{ estimateAcceptanceSnapshot.participationCount }}
+              {{ estimateAcceptanceSnapshot.participationCount === 1 ? 'participación' : 'participaciones' }}.
+              No se recalcularán por cambios posteriores.
+            </p>
+            <button
+              v-if="estimateAcceptanceSnapshot"
+              type="button"
+              @click="requestSelectedSeat"
+            >
+              Solicitar plaza
+            </button>
+            <p v-if="bookingMessage" role="status">{{ bookingMessage }}</p>
             <p :class="$style.disclaimer">
               Estos importes no son gastos reales verificados, una deuda ni una solicitud de pago.
               Los acuerdos económicos se realizan fuera de Blaccent.
@@ -818,6 +1006,49 @@ function openPublishedTrips() {
             </button>
           </nav>
         </template>
+      </section>
+
+      <section
+        v-else-if="activeTab === 'requests'"
+        id="requests-panel"
+        role="tabpanel"
+        aria-labelledby="requests-tab"
+        :class="$style.card"
+      >
+        <h2 :class="$style.sectionTitle">Solicitudes de plazas</h2>
+        <p v-if="loadingBookingRequests" role="status">Cargando solicitudes…</p>
+        <p v-else-if="bookingRequestsMessage" role="alert">{{ bookingRequestsMessage }}</p>
+        <p v-else-if="bookingRequests.length === 0" :class="$style.emptyState">
+          No hay solicitudes pendientes ni recibidas.
+        </p>
+        <div v-else :class="$style.results">
+          <article v-for="booking in bookingRequests" :key="booking.id" :class="$style.resultCard">
+            <h3>
+              {{ booking.trip?.origin || 'Viaje' }} → {{ booking.trip?.destination || 'Panoramis' }}
+            </h3>
+            <p>
+              {{ booking.trip?.travel_date || '' }} ·
+              {{ booking.leg === 'outbound' ? 'Ida' : 'Vuelta' }}
+            </p>
+            <p>Estado: <strong>{{ booking.status }}</strong></p>
+            <template v-if="booking.status === 'pending'">
+              <button
+                type="button"
+                :disabled="respondingBookingId === booking.id"
+                @click="decideBooking(booking, 'confirmed')"
+              >
+                Confirmar plaza
+              </button>
+              <button
+                type="button"
+                :disabled="respondingBookingId === booking.id"
+                @click="decideBooking(booking, 'rejected')"
+              >
+                Rechazar
+              </button>
+            </template>
+          </article>
+        </div>
       </section>
 
       <section
@@ -1515,6 +1746,15 @@ function openPublishedTrips() {
 .estimateBox h4,
 .estimateBox p {
   margin: 0 0 0.35rem;
+}
+
+.acceptanceBox {
+  margin: var(--space-md) 0;
+  padding: var(--space-md);
+  border: 1px solid #74a58d;
+  border-radius: 0.35rem;
+  background: #f4faf7;
+  color: #315b48;
 }
 
 .disclaimer {
