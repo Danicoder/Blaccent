@@ -22,6 +22,9 @@ import {
   respondToBooking,
   cancelPassengerBooking,
   cancelBookingByDriver,
+  closeBookingLeg,
+  undoBookingAbsence,
+  getBookingResults,
 } from '../services/supabase.js'
 import { getRouteDistances } from '../services/routing.js'
 import { reverseGeocodeOrigin, searchOriginResults } from '../services/geocoding.js'
@@ -54,6 +57,9 @@ vi.mock('../services/supabase.js', () => ({
   respondToBooking: vi.fn(),
   cancelPassengerBooking: vi.fn(),
   cancelBookingByDriver: vi.fn(),
+  closeBookingLeg: vi.fn(),
+  undoBookingAbsence: vi.fn(),
+  getBookingResults: vi.fn(),
   signInWithOtp: vi.fn(),
   signOut: vi.fn(),
   supabase: { auth: { onAuthStateChange: vi.fn() } },
@@ -87,6 +93,9 @@ beforeEach(() => {
   respondToBooking.mockReset()
   cancelPassengerBooking.mockReset()
   cancelBookingByDriver.mockReset()
+  closeBookingLeg.mockReset()
+  undoBookingAbsence.mockReset()
+  getBookingResults.mockReset()
   acceptEstimate.mockResolvedValue({ status: 'accepted' })
   withdrawEstimate.mockResolvedValue(null)
   requestTripSeat.mockResolvedValue([])
@@ -97,6 +106,9 @@ beforeEach(() => {
   respondToBooking.mockResolvedValue({ status: 'confirmed' })
   cancelPassengerBooking.mockResolvedValue({ status: 'cancelled_by_passenger' })
   cancelBookingByDriver.mockResolvedValue({ status: 'cancelled_by_driver' })
+  closeBookingLeg.mockResolvedValue({ result: 'completed' })
+  undoBookingAbsence.mockResolvedValue({ result: 'completed' })
+  getBookingResults.mockResolvedValue([])
   getOriginFavorites.mockResolvedValue([])
   reverseGeocodeOrigin.mockResolvedValue('Calle Mayor 10, Alicante')
   searchOriginResults.mockResolvedValue([
@@ -315,6 +327,38 @@ describe('App', () => {
     expect(respondToBooking).toHaveBeenCalledWith({
       bookingId: 'booking-1',
       status: 'confirmed',
+    })
+  })
+
+  it('permite al conductor clasificar una reserva cerrada y deshacer ausencia', async () => {
+    checkSupabaseConnection.mockResolvedValue(undefined)
+    getBookingRequests.mockResolvedValue([
+      {
+        id: 'booking-close',
+        trip_id: 'trip-close',
+        passenger_id: 'passenger-close',
+        leg: 'outbound',
+        status: 'confirmed',
+        trip: {
+          origin: 'Alicante',
+          destination: 'Panoramis',
+          travel_date: '2026-11-30',
+        },
+      },
+    ])
+
+    const wrapper = mount(App)
+    await flushPromises()
+    await wrapper.get('#requests-tab').trigger('click')
+    await flushPromises()
+
+    const absenceButton = wrapper.findAll('button')
+      .find((button) => button.text() === 'Marcar ausencia')
+    await absenceButton.trigger('click')
+    await flushPromises()
+    expect(closeBookingLeg).toHaveBeenCalledWith({
+      bookingId: 'booking-close',
+      result: 'absence',
     })
   })
 

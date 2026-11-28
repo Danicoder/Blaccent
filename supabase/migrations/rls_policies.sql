@@ -325,6 +325,102 @@ create policy "booking_notifications_owner_update"
 revoke all on public.booking_notifications from anon;
 grant select, insert, update on public.booking_notifications to authenticated;
 
+create table if not exists public.booking_results (
+  id uuid primary key default gen_random_uuid(),
+  booking_id uuid not null references public.bookings(id) on delete cascade,
+  trip_id uuid not null references public.trips(id) on delete cascade,
+  passenger_id uuid not null references auth.users(id) on delete cascade,
+  leg text not null check (leg in ('outbound', 'return')),
+  result text not null check (result in ('completed', 'absence')),
+  recorded_by uuid not null references auth.users(id) on delete cascade,
+  recorded_at timestamptz not null default now(),
+  undo_deadline timestamptz,
+  retained_until timestamptz not null default (now() + interval '6 months'),
+  unique (booking_id)
+);
+
+alter table public.booking_results enable row level security;
+
+drop policy if exists "booking_results_owner_or_driver_select" on public.booking_results;
+create policy "booking_results_owner_or_driver_select"
+  on public.booking_results for select
+  to authenticated
+  using (
+    passenger_id = auth.uid()
+    or recorded_by = auth.uid()
+  );
+
+drop policy if exists "booking_results_driver_insert" on public.booking_results;
+create policy "booking_results_driver_insert"
+  on public.booking_results for insert
+  to authenticated
+  with check (
+    recorded_by = auth.uid()
+    and exists (
+      select 1 from public.trips
+      where public.trips.id = trip_id
+        and public.trips.driver_id = auth.uid()
+    )
+  );
+
+drop policy if exists "booking_results_driver_update" on public.booking_results;
+create policy "booking_results_driver_update"
+  on public.booking_results for update
+  to authenticated
+  using (
+    recorded_by = auth.uid()
+    and exists (
+      select 1 from public.trips
+      where public.trips.id = trip_id
+        and public.trips.driver_id = auth.uid()
+    )
+  )
+  with check (
+    recorded_by = auth.uid()
+    and exists (
+      select 1 from public.trips
+      where public.trips.id = trip_id
+        and public.trips.driver_id = auth.uid()
+    )
+  );
+
+create table if not exists public.booking_result_corrections (
+  id uuid primary key default gen_random_uuid(),
+  result_id uuid not null references public.booking_results(id) on delete cascade,
+  booking_id uuid not null references public.bookings(id) on delete cascade,
+  corrected_by uuid not null references auth.users(id) on delete cascade,
+  previous_result text not null check (previous_result = 'absence'),
+  corrected_result text not null check (corrected_result = 'completed'),
+  corrected_at timestamptz not null default now(),
+  retained_until timestamptz not null default (now() + interval '6 months')
+);
+
+alter table public.booking_result_corrections enable row level security;
+
+drop policy if exists "booking_result_corrections_owner_or_driver_select" on public.booking_result_corrections;
+create policy "booking_result_corrections_owner_or_driver_select"
+  on public.booking_result_corrections for select
+  to authenticated
+  using (
+    corrected_by = auth.uid()
+    or exists (
+      select 1 from public.bookings
+      where public.bookings.id = booking_id
+        and public.bookings.passenger_id = auth.uid()
+    )
+  );
+
+drop policy if exists "booking_result_corrections_driver_insert" on public.booking_result_corrections;
+create policy "booking_result_corrections_driver_insert"
+  on public.booking_result_corrections for insert
+  to authenticated
+  with check (corrected_by = auth.uid());
+
+revoke all on public.booking_results from anon;
+revoke all on public.booking_result_corrections from anon;
+grant select, insert, update on public.booking_results to authenticated;
+grant select, insert on public.booking_result_corrections to authenticated;
+
 create or replace function public.enforce_booking_status_transition()
 returns trigger
 language plpgsql

@@ -11,6 +11,9 @@ import {
   respondToBooking,
   cancelPassengerBooking,
   cancelBookingByDriver,
+  closeBookingLeg,
+  undoBookingAbsence,
+  getBookingResults,
   getOriginFavorites,
   getPublishedTrips,
   isAllowedAccentureEmail,
@@ -203,6 +206,47 @@ describe('viajes locales sin autenticacion', () => {
       cancelledBy: 'passenger',
       classification: 'ordinary',
     }))
+  })
+
+  it('clasifica completado o ausencia y permite deshacer la ausencia', async () => {
+    vi.stubEnv('DEV', true)
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-11-28T06:00:00'))
+    const trip = await publishTrip({
+      origin: 'Alicante',
+      travelDate: '2026-11-28',
+      departureTime: '08:00',
+      mode: 'outbound',
+      seats: 2,
+      parking: 'free',
+    })
+    const [booking] = await requestTripSeat({
+      tripId: trip.id,
+      leg: 'outbound',
+      snapshot: { fareCents: 100, parkingCents: 0, totalCents: 100 },
+    })
+    const bookings = JSON.parse(localTrips.get('blaccent-demo-bookings'))
+    localTrips.set('blaccent-demo-bookings', JSON.stringify(
+      bookings.map((item) => item.id === booking.id
+        ? { ...item, status: 'confirmed' }
+        : item),
+    ))
+
+    await expect(closeBookingLeg({
+      bookingId: booking.id,
+      result: 'absence',
+      now: new Date('2026-11-28T06:00:00'),
+    })).resolves.toEqual(expect.objectContaining({ result: 'absence' }))
+
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
+    await expect(undoBookingAbsence({
+      bookingId: booking.id,
+      now: new Date('2026-11-28T06:05:00'),
+    })).resolves.toEqual(expect.objectContaining({ result: 'completed' }))
+
+    await expect(getBookingResults()).resolves.toEqual([
+      expect.objectContaining({ result: 'completed' }),
+    ])
   })
 
   it('notifica al pasajero cuando el conductor cancela el tramo', async () => {

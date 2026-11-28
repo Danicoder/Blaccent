@@ -20,6 +20,9 @@ import {
   respondToBooking,
   cancelPassengerBooking,
   cancelBookingByDriver,
+  closeBookingLeg,
+  undoBookingAbsence,
+  getBookingResults,
   signOut,
   supabase,
 } from '../services/supabase.js'
@@ -68,6 +71,7 @@ const estimateAcceptanceSnapshot = ref(null)
 const bookingRequests = ref([])
 const myBookings = ref([])
 const passengerNotices = ref([])
+const bookingResults = ref([])
 const bookingRequestsMessage = ref('')
 const bookingMessage = ref('')
 const loadingBookingRequests = ref(false)
@@ -624,14 +628,16 @@ async function loadBookingRequests() {
   loadingBookingRequests.value = true
   bookingRequestsMessage.value = ''
   try {
-    const [requests, reservations, notices] = await Promise.all([
+    const [requests, reservations, notices, results] = await Promise.all([
       getBookingRequests(),
       getMyBookings(),
       getPassengerNotices(),
+      getBookingResults(),
     ])
     bookingRequests.value = requests
     myBookings.value = reservations
     passengerNotices.value = notices
+    bookingResults.value = results
   } catch (error) {
     bookingRequestsMessage.value = error.message
   } finally {
@@ -703,6 +709,29 @@ async function cancelByDriver(booking) {
   } catch (error) {
     bookingRequestsMessage.value = error.message
   }
+}
+
+async function classifyBooking(booking, result) {
+  try {
+    await closeBookingLeg({ bookingId: booking.id, result })
+    await loadBookingRequests()
+  } catch (error) {
+    bookingRequestsMessage.value = error.message
+  }
+}
+
+async function undoAbsence(booking) {
+  try {
+    await undoBookingAbsence({ bookingId: booking.id })
+    await loadBookingRequests()
+  } catch (error) {
+    bookingRequestsMessage.value = error.message
+  }
+}
+
+function bookingResult(booking) {
+  return bookingResults.value.find((item) =>
+    item.booking_id === booking.id || item.bookingId === booking.id)
 }
 
 async function markNoticeRead(notice) {
@@ -1141,6 +1170,26 @@ function openPublishedTrips() {
                 @click="decideBooking(booking, 'rejected')"
               >
                 Rechazar
+              </button>
+            </template>
+            <template v-if="booking.status === 'confirmed'">
+              <p v-if="bookingResult(booking)">
+                Resultado: <strong>{{ bookingResult(booking).result || bookingResult(booking).result }}</strong>
+              </p>
+              <template v-if="!bookingResult(booking)">
+                <button type="button" @click="classifyBooking(booking, 'completed')">
+                  Marcar completado
+                </button>
+                <button type="button" @click="classifyBooking(booking, 'absence')">
+                  Marcar ausencia
+                </button>
+              </template>
+              <button
+                v-if="bookingResult(booking)?.result === 'absence'"
+                type="button"
+                @click="undoAbsence(booking)"
+              >
+                Deshacer ausencia
               </button>
             </template>
             <button

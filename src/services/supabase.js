@@ -440,6 +440,27 @@ function saveDemoBookingNotifications(notifications) {
   return notifications
 }
 
+const demoBookingResultsKey = 'blaccent-demo-booking-results'
+const demoBookingResultCorrectionsKey = 'blaccent-demo-booking-result-corrections'
+
+function getDemoBookingResults() {
+  return JSON.parse(localStorage.getItem(demoBookingResultsKey) || '[]')
+}
+
+function saveDemoBookingResults(results) {
+  localStorage.setItem(demoBookingResultsKey, JSON.stringify(results))
+  return results
+}
+
+function getDemoBookingResultCorrections() {
+  return JSON.parse(localStorage.getItem(demoBookingResultCorrectionsKey) || '[]')
+}
+
+function saveDemoBookingResultCorrections(corrections) {
+  localStorage.setItem(demoBookingResultCorrectionsKey, JSON.stringify(corrections))
+  return corrections
+}
+
 export async function getMyBookings() {
   const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
   if (sessionError) throw sessionError
@@ -734,6 +755,184 @@ export async function cancelBookingByDriver({ bookingId, now = new Date() }) {
     })
   if (noticeError) throw noticeError
   return updated
+}
+
+export async function closeBookingLeg({ bookingId, result, now = new Date() }) {
+  if (!bookingId) throw new Error('Selecciona una reserva')
+  if (!['completed', 'absence'].includes(result)) {
+    throw new Error('Selecciona viaje completado o ausencia')
+  }
+
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (!import.meta.env.DEV) throw new Error('Debes iniciar sesion')
+    const bookings = getDemoBookings()
+    const booking = bookings.find((item) => item.id === bookingId)
+    if (!booking) throw new Error('No se encontro la reserva')
+    if (booking.status !== 'confirmed') {
+      throw new Error('Solo pueden cerrarse reservas confirmadas')
+    }
+
+    const results = getDemoBookingResults()
+      .filter((item) => item.bookingId !== bookingId)
+    const recordedAt = now.toISOString()
+    const retainedUntil = new Date(now)
+    retainedUntil.setMonth(retainedUntil.getMonth() + 6)
+    const undoDeadline = result === 'absence'
+      ? new Date(now.getTime() + 10 * 60 * 1000).toISOString()
+      : null
+    const outcome = {
+      id: `demo-result-${Date.now()}`,
+      bookingId,
+      tripId: booking.tripId,
+      passengerId: 'demo-passenger',
+      leg: booking.leg,
+      result,
+      recordedBy: 'demo-driver',
+      recordedAt,
+      undoDeadline,
+      retainedUntil: retainedUntil.toISOString(),
+    }
+    saveDemoBookingResults([...results, outcome])
+    return outcome
+  }
+
+  const { data: booking, error: bookingError } = await supabase
+    .from('bookings')
+    .select('id, trip_id, passenger_id, leg, status')
+    .eq('id', bookingId)
+    .single()
+  if (bookingError) throw bookingError
+  if (booking.status !== 'confirmed') {
+    throw new Error('Solo pueden cerrarse reservas confirmadas')
+  }
+
+  const { data: trip, error: tripError } = await supabase
+    .from('trips')
+    .select('id, driver_id')
+    .eq('id', booking.trip_id)
+    .single()
+  if (tripError) throw tripError
+  if (trip.driver_id !== sessionData.session.user.id) {
+    throw new Error('Solo el conductor puede cerrar este tramo')
+  }
+
+  const recordedAt = now.toISOString()
+  const retainedUntil = new Date(now)
+  retainedUntil.setMonth(retainedUntil.getMonth() + 6)
+  const undoDeadline = result === 'absence'
+    ? new Date(now.getTime() + 10 * 60 * 1000).toISOString()
+    : null
+  const { data, error } = await supabase
+    .from('booking_results')
+    .upsert({
+      booking_id: bookingId,
+      trip_id: booking.trip_id,
+      passenger_id: booking.passenger_id,
+      leg: booking.leg,
+      result,
+      recorded_by: sessionData.session.user.id,
+      recorded_at: recordedAt,
+      undo_deadline: undoDeadline,
+      retained_until: retainedUntil.toISOString(),
+    }, { onConflict: 'booking_id' })
+    .select()
+    .single()
+  if (error) throw error
+  return data
+}
+
+export async function undoBookingAbsence({ bookingId, now = new Date() }) {
+  if (!bookingId) throw new Error('Selecciona una reserva')
+
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (!import.meta.env.DEV) throw new Error('Debes iniciar sesion')
+    const result = getDemoBookingResults().find((item) => item.bookingId === bookingId)
+    if (!result || result.result !== 'absence') {
+      throw new Error('No existe una ausencia que deshacer')
+    }
+    if (new Date(result.undoDeadline).getTime() < now.getTime()) {
+      throw new Error('La ventana de diez minutos ha terminado')
+    }
+
+    const corrected = { ...result, result: 'completed', undoDeadline: null }
+    saveDemoBookingResults(getDemoBookingResults().map((item) =>
+      item.bookingId === bookingId ? corrected : item))
+    const corrections = getDemoBookingResultCorrections()
+    saveDemoBookingResultCorrections([
+      ...corrections,
+      {
+        id: `demo-correction-${Date.now()}`,
+        resultId: result.id,
+        bookingId,
+        correctedBy: 'demo-driver',
+        previousResult: 'absence',
+        correctedResult: 'completed',
+        correctedAt: now.toISOString(),
+        retainedUntil: result.retainedUntil,
+      },
+    ])
+    return corrected
+  }
+
+  const { data: result, error: resultError } = await supabase
+    .from('booking_results')
+    .select('id, booking_id, trip_id, passenger_id, leg, result, recorded_by, undo_deadline')
+    .eq('booking_id', bookingId)
+    .single()
+  if (resultError) throw resultError
+  if (result.result !== 'absence') {
+    throw new Error('No existe una ausencia que deshacer')
+  }
+  if (!result.undo_deadline || new Date(result.undo_deadline).getTime() < now.getTime()) {
+    throw new Error('La ventana de diez minutos ha terminado')
+  }
+  if (result.recorded_by !== sessionData.session.user.id) {
+    throw new Error('Solo el conductor que registró la ausencia puede deshacerla')
+  }
+
+  const { data: updated, error: updateError } = await supabase
+    .from('booking_results')
+    .update({
+      result: 'completed',
+      undo_deadline: null,
+    })
+    .eq('id', result.id)
+    .select()
+    .single()
+  if (updateError) throw updateError
+
+  const { error: correctionError } = await supabase
+    .from('booking_result_corrections')
+    .insert({
+      result_id: result.id,
+      booking_id: bookingId,
+      corrected_by: sessionData.session.user.id,
+      previous_result: 'absence',
+      corrected_result: 'completed',
+      corrected_at: now.toISOString(),
+    })
+  if (correctionError) throw correctionError
+  return updated
+}
+
+export async function getBookingResults() {
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (!import.meta.env.DEV) throw new Error('Debes iniciar sesion')
+    return getDemoBookingResults()
+  }
+
+  const { data, error } = await supabase
+    .from('booking_results')
+    .select('id, booking_id, trip_id, passenger_id, leg, result, recorded_by, recorded_at, undo_deadline, retained_until')
+    .order('recorded_at', { ascending: false })
+  if (error) throw error
+  return data
 }
 
 // Comprueba que el proyecto responde y acepta la clave pública, sin depender de ninguna tabla.
