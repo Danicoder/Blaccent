@@ -52,4 +52,29 @@ describe('estimaciones informativas', () => {
       parkingPerParticipationCents: 200,
     })
   })
+
+  it('usa una configuración administrativa para tarifas y parking', () => {
+    const config = {
+      fare_10_cents: 150,
+      fare_20_cents: 250,
+      fare_35_cents: 350,
+      fare_50_cents: 450,
+      fare_over_50_cents: 550,
+      parking_leg_cents: 300,
+    }
+    const trip = {
+      parking: 'panoramis',
+      outbound_distance_km: 12,
+      return_distance_km: 51,
+    }
+
+    expect(fareCentsForDistance(12, config)).toBe(250)
+    expect(parkingCentsForLeg('panoramis', config)).toBe(300)
+    expect(estimateForLeg(trip, 'both', config)).toMatchObject({
+      fareCents: 800,
+      vehicleParkingCents: 600,
+      parkingCents: 600,
+      parkingPerParticipationCents: 300,
+    })
+  })
 })

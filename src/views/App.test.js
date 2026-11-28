@@ -32,6 +32,8 @@ import {
   getAdminTrips,
   getAdminBookings,
   getAdminStats,
+  getEstimateConfig,
+  updateEstimateConfig,
   setAdminUserRole,
   cancelAdminTrip,
   cancelAdminBooking,
@@ -82,6 +84,15 @@ vi.mock('../services/supabase.js', () => ({
   getAdminTrips: vi.fn(),
   getAdminBookings: vi.fn(),
   getAdminStats: vi.fn(),
+  getEstimateConfig: vi.fn().mockResolvedValue({
+    fare_10_cents: 100,
+    fare_20_cents: 200,
+    fare_35_cents: 300,
+    fare_50_cents: 400,
+    fare_over_50_cents: 500,
+    parking_leg_cents: 200,
+  }),
+  updateEstimateConfig: vi.fn(),
   setAdminUserRole: vi.fn(),
   cancelAdminTrip: vi.fn(),
   cancelAdminBooking: vi.fn(),
@@ -111,6 +122,14 @@ vi.mock('../services/geocoding.js', () => ({
 }))
 
 beforeEach(() => {
+  getEstimateConfig.mockResolvedValue({
+    fare_10_cents: 100,
+    fare_20_cents: 200,
+    fare_35_cents: 300,
+    fare_50_cents: 400,
+    fare_over_50_cents: 500,
+    parking_leg_cents: 200,
+  })
   getRouteDistances.mockClear()
   publishTrip.mockClear()
   acceptEstimate.mockReset()

@@ -30,6 +30,8 @@ import {
   getAdminTrips,
   getAdminBookings,
   getAdminStats,
+  getEstimateConfig,
+  updateEstimateConfig,
   setAdminUserRole,
   cancelAdminTrip,
   cancelAdminBooking,
@@ -95,6 +97,22 @@ const adminUsers = ref([])
 const adminTrips = ref([])
 const adminBookings = ref([])
 const adminStats = ref({})
+const estimateConfig = ref({
+  fare_10_cents: 100,
+  fare_20_cents: 200,
+  fare_35_cents: 300,
+  fare_50_cents: 400,
+  fare_over_50_cents: 500,
+  parking_leg_cents: 200,
+})
+const adminEstimateConfig = ref({
+  fare_10_euros: 1,
+  fare_20_euros: 2,
+  fare_35_euros: 3,
+  fare_50_euros: 4,
+  fare_over_50_euros: 5,
+  parking_leg_euros: 2,
+})
 const adminMessage = ref('')
 const bookingRequestsMessage = ref('')
 const bookingMessage = ref('')
@@ -239,6 +257,26 @@ onMounted(async () => {
   try {
     await checkSupabaseConnection()
     status.value = 'ok'
+    try {
+      estimateConfig.value = await getEstimateConfig()
+      adminEstimateConfig.value = {
+        fare_10_euros: estimateConfig.value.fare_10_cents / 100,
+        fare_20_euros: estimateConfig.value.fare_20_cents / 100,
+        fare_35_euros: estimateConfig.value.fare_35_cents / 100,
+        fare_50_euros: estimateConfig.value.fare_50_cents / 100,
+        fare_over_50_euros: estimateConfig.value.fare_over_50_cents / 100,
+        parking_leg_euros: estimateConfig.value.parking_leg_cents / 100,
+      }
+    } catch {
+      estimateConfig.value = {
+        fare_10_cents: 100,
+        fare_20_cents: 200,
+        fare_35_cents: 300,
+        fare_50_cents: 400,
+        fare_over_50_cents: 500,
+        parking_leg_cents: 200,
+      }
+    }
     await loadPublishedTrips()
     try {
       const adminProfile = await getAdminProfile()
@@ -588,7 +626,7 @@ function euros(cents) {
 }
 
 function estimate(trip, leg) {
-  return estimateForLeg(trip, leg)
+  return estimateForLeg(trip, leg, estimateConfig.value)
 }
 
 function selectTrip(trip) {
@@ -957,16 +995,57 @@ async function openAdmin() {
   activeTab.value = 'admin'
   adminMessage.value = ''
   try {
-    const [users, trips, bookings, stats] = await Promise.all([
+    const [users, trips, bookings, stats, config] = await Promise.all([
       getAdminUsers(),
       getAdminTrips(),
       getAdminBookings(),
       getAdminStats(),
+      getEstimateConfig(),
     ])
     adminUsers.value = users
     adminTrips.value = trips
     adminBookings.value = bookings
     adminStats.value = stats
+    estimateConfig.value = config
+    adminEstimateConfig.value = {
+      fare_10_euros: config.fare_10_cents / 100,
+      fare_20_euros: config.fare_20_cents / 100,
+      fare_35_euros: config.fare_35_cents / 100,
+      fare_50_euros: config.fare_50_cents / 100,
+      fare_over_50_euros: config.fare_over_50_cents / 100,
+      parking_leg_euros: config.parking_leg_cents / 100,
+    }
+  } catch (error) {
+    adminMessage.value = error.message
+  }
+}
+
+async function saveEstimateConfig() {
+  adminMessage.value = ''
+  try {
+    const eurosToCents = (euros) => {
+      const value = Number(euros)
+      if (!Number.isFinite(value) || value < 0) throw new Error('Los importes deben ser 0 euros o superiores')
+      return Math.round(value * 100)
+    }
+    const saved = await updateEstimateConfig({
+      fare_10_cents: eurosToCents(adminEstimateConfig.value.fare_10_euros),
+      fare_20_cents: eurosToCents(adminEstimateConfig.value.fare_20_euros),
+      fare_35_cents: eurosToCents(adminEstimateConfig.value.fare_35_euros),
+      fare_50_cents: eurosToCents(adminEstimateConfig.value.fare_50_euros),
+      fare_over_50_cents: eurosToCents(adminEstimateConfig.value.fare_over_50_euros),
+      parking_leg_cents: eurosToCents(adminEstimateConfig.value.parking_leg_euros),
+    })
+    estimateConfig.value = saved
+    adminEstimateConfig.value = {
+      fare_10_euros: saved.fare_10_cents / 100,
+      fare_20_euros: saved.fare_20_cents / 100,
+      fare_35_euros: saved.fare_35_cents / 100,
+      fare_50_euros: saved.fare_50_cents / 100,
+      fare_over_50_euros: saved.fare_over_50_cents / 100,
+      parking_leg_euros: saved.parking_leg_cents / 100,
+    }
+    adminMessage.value = 'Configuración guardada. Las condiciones ya aceptadas no se modifican.'
   } catch (error) {
     adminMessage.value = error.message
   }
@@ -1562,6 +1641,32 @@ onBeforeUnmount(() => {
           Viajes activos: {{ adminStats.activeTrips ?? 0 }} · Cancelados: {{ adminStats.cancelledTrips ?? 0 }} ·
           Confirmadas: {{ adminStats.confirmedBookings ?? 0 }} · Pendientes: {{ adminStats.pendingBookings ?? 0 }}
         </p>
+
+        <h3>Configuración de estimaciones</h3>
+        <p :class="$style.disclaimer">
+          Los cambios se aplican a nuevas estimaciones. Las condiciones aceptadas permanecen bloqueadas.
+        </p>
+        <form @submit.prevent="saveEstimateConfig">
+          <label>Hasta 10 km (€)
+            <input v-model.number="adminEstimateConfig.fare_10_euros" type="number" min="0" step="0.01" required />
+          </label>
+          <label>Más de 10 hasta 20 km (€)
+            <input v-model.number="adminEstimateConfig.fare_20_euros" type="number" min="0" step="0.01" required />
+          </label>
+          <label>Más de 20 hasta 35 km (€)
+            <input v-model.number="adminEstimateConfig.fare_35_euros" type="number" min="0" step="0.01" required />
+          </label>
+          <label>Más de 35 hasta 50 km (€)
+            <input v-model.number="adminEstimateConfig.fare_50_euros" type="number" min="0" step="0.01" required />
+          </label>
+          <label>Más de 50 km (€)
+            <input v-model.number="adminEstimateConfig.fare_over_50_euros" type="number" min="0" step="0.01" required />
+          </label>
+          <label>Parking Panoramis por tramo (€)
+            <input v-model.number="adminEstimateConfig.parking_leg_euros" type="number" min="0" step="0.01" required />
+          </label>
+          <button type="submit">Guardar tarifas y parking</button>
+        </form>
 
         <h3>Usuarios</h3>
         <p v-if="adminUsers.length === 0" :class="$style.emptyState">No hay usuarios para mostrar.</p>

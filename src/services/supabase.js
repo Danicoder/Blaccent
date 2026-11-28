@@ -1040,6 +1040,67 @@ export async function getAdminStats() {
   return data || {}
 }
 
+const demoEstimateConfigKey = 'blaccent-demo-estimate-config'
+const defaultEstimateConfig = {
+  fare_10_cents: 100,
+  fare_20_cents: 200,
+  fare_35_cents: 300,
+  fare_50_cents: 400,
+  fare_over_50_cents: 500,
+  parking_leg_cents: 200,
+  updated_at: null,
+}
+
+export async function getEstimateConfig() {
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (import.meta.env.DEV) {
+      const saved = JSON.parse(localStorage.getItem(demoEstimateConfigKey) || 'null')
+      return saved && typeof saved === 'object' ? { ...defaultEstimateConfig, ...saved } : defaultEstimateConfig
+    }
+    throw new Error('Debes iniciar sesión')
+  }
+  const { data, error } = await supabase.rpc('get_estimate_config').maybeSingle()
+  if (error) throw error
+  return data || defaultEstimateConfig
+}
+
+export async function updateEstimateConfig(config) {
+  const values = [
+    config.fare_10_cents,
+    config.fare_20_cents,
+    config.fare_35_cents,
+    config.fare_50_cents,
+    config.fare_over_50_cents,
+    config.parking_leg_cents,
+  ]
+  if (values.some((value) => !Number.isInteger(value) || value < 0 || value > 100000)) {
+    throw new Error('Los importes deben ser valores enteros entre 0 y 1000 euros')
+  }
+
+  const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
+  if (sessionError) throw sessionError
+  if (!sessionData.session) {
+    if (import.meta.env.DEV) {
+      const saved = { ...config, updated_at: new Date().toISOString() }
+      localStorage.setItem(demoEstimateConfigKey, JSON.stringify(saved))
+      return saved
+    }
+    throw new Error('Debes iniciar sesión')
+  }
+  const { data, error } = await supabase.rpc('admin_update_estimate_config', {
+    fare_10_cents: config.fare_10_cents,
+    fare_20_cents: config.fare_20_cents,
+    fare_35_cents: config.fare_35_cents,
+    fare_50_cents: config.fare_50_cents,
+    fare_over_50_cents: config.fare_over_50_cents,
+    parking_leg_cents: config.parking_leg_cents,
+  })
+  if (error) throw error
+  return data
+}
+
 export async function setAdminUserRole({ userId, isAdmin }) {
   if (!userId) throw new Error('Selecciona un usuario')
   const { data: sessionData, error: sessionError } = await supabase.auth.getSession()
